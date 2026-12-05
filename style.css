@@ -288,3 +288,28 @@ textarea { resize: vertical; }
   .rows .acts { width: 100%; justify-content: flex-start; }
   .admin-head .btn { min-height: 40px; }
 }
+
+/* ---------- multi-file list ---------- */
+.file-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.file-row { border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 10px 12px; display: grid; gap: 8px; }
+.file-meta { display: flex; justify-content: space-between; gap: 10px; font-size: .84rem; color: var(--ink-3); min-width: 0; }
+.fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fsize { flex: none; }
+.file-edit { display: flex; gap: 6px; align-items: center; }
+.file-edit input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 16px; outline: none; background: #fff; }
+.file-edit input:focus { border-color: var(--accent); }
+.file-edit input:disabled { background: #f6f3ee; color: var(--ink-2); }
+.icon-btn.sm { width: 36px; height: 36px; flex: none; }
+.icon-btn.sm svg { width: 18px; height: 18px; }
+.file-row.up { border-color: var(--accent); }
+.file-row.up .fsize { color: var(--accent); }
+.file-row.ok { background: var(--accent-soft); border-color: transparent; }
+.file-row.ok .fsize { color: var(--accent); font-weight: 500; }
+.file-row.err { border-color: #efcdc6; }
+.file-row.err .fsize { color: var(--danger); white-space: normal; }
+.drop-text small { max-width: 32ch; }
+
+/* ---------- phone fixes ---------- */
+/* פריטי grid לא יתרחבו בגלל שורת התוויות הגוללת */
+.controls > *, .filters, .tab-panel > *, .admin > *, .dlg-body > * { min-width: 0; }
+html, body { overflow-x: clip; }

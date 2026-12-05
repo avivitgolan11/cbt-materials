@@ -387,6 +387,8 @@
 
   /* ---------- upload dialog ---------- */
   const dlg = $('uploadDlg');
+  // קבצים שנבחרו: [{ file, title, status: '' | 'up' | 'ok' | 'err', error }]
+  let files = [];
 
   function renderPick() {
     $('pickChips').replaceChildren(...state.labels.map((l) => chip(l, state.pick.has(l), () => {
@@ -403,26 +405,76 @@
       b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
     $('srcFile').hidden = src !== 'file';
+    $('fileList').hidden = src !== 'file' || !files.length;
     $('srcLink').hidden = src !== 'link';
+    $('titleField').hidden = src === 'file';
+    updateSubmitLabel();
+  }
+
+  const baseName = (n) => n.replace(/\.[^.]+$/, '');
+
+  function addFiles(list) {
+    const tooBig = [];
+    for (const f of list) {
+      if (f.size > MAX_MB * 1024 * 1024) { tooBig.push(f.name); continue; }
+      if (files.some((x) => x.file.name === f.name && x.file.size === f.size)) continue;
+      files.push({ file: f, title: baseName(f.name), status: '' });
+    }
+    $('fFile').value = '';
+    renderFiles();
+    formMsg(tooBig.length ? 'גדולים מ-' + MAX_MB + 'MB ולא נוספו: ' + tooBig.join(', ') + '. אפשר להעלות אותם ל-Drive ולשתף כקישור.' : '');
+  }
+
+  function renderFiles() {
+    const statusText = { up: 'מעלה…', ok: 'הועלה ✓', err: 'נכשל' };
+    $('fileList').hidden = state.src !== 'file' || !files.length;
+    $('fileLabel').textContent = files.length ? 'הוספת עוד קבצים' : 'בחירת קבצים';
+    $('fileList').replaceChildren(...files.map((x) => el('li', { class: 'file-row' + (x.status ? ' ' + x.status : '') },
+      el('div', { class: 'file-meta' },
+        el('span', { class: 'fname', dir: 'auto' }, x.file.name),
+        el('span', { class: 'fsize' }, x.status ? statusText[x.status] + (x.error ? ' – ' + x.error : '') : fmtSize(x.file.size)),
+      ),
+      el('div', { class: 'file-edit' },
+        el('input', {
+          value: x.title, maxlength: '150', 'aria-label': 'כותרת עבור ' + x.file.name, placeholder: 'כותרת',
+          disabled: x.status === 'up' || x.status === 'ok',
+          oninput: (e) => { x.title = e.target.value; },
+        }),
+        el('button', {
+          type: 'button', class: 'icon-btn sm', 'aria-label': 'הסרת ' + x.file.name,
+          disabled: x.status === 'up',
+          onclick: () => { files = files.filter((y) => y !== x); renderFiles(); },
+        }, svg('<path d="M6 6l12 12M18 6 6 18"/>')),
+      ),
+    )));
+    updateSubmitLabel();
+  }
+
+  function updateSubmitLabel() {
+    const btn = $('submitBtn');
+    if (btn.classList.contains('busy')) return;
+    const n = files.length;
+    btn.querySelector('.lbl').textContent = state.src === 'file' && n > 1 ? 'העלאת ' + n + ' קבצים' : 'העלאה';
   }
 
   function openUpload() {
     $('fName').value = store.get('cbt.name') || '';
     state.pick = new Set(state.selected);
     renderPick();
+    renderFiles();
     formMsg('');
     dlg.showModal();
-    $('fTitle').focus({ preventScroll: true });
   }
 
   function resetForm() {
+    files = [];
     $('fFile').value = '';
-    $('fileLabel').textContent = 'בחירת קובץ';
     $('fLink').value = '';
     $('fTitle').value = '';
     $('fDesc').value = '';
     $('fNewLabel').value = '';
     state.pick = new Set();
+    renderFiles();
     setSrc('file');
   }
 
@@ -446,48 +498,83 @@
     });
   }
 
+  function addedDoc(d) {
+    d._hay = hay(d);
+    state.docs.unshift(d);
+    state.labels = mergeLabels([...state.labels, ...d.labels]);
+  }
+
   async function submit(e) {
     e.preventDefault();
     addNewLabel();
-    const file = $('fFile').files[0];
     const link = $('fLink').value.trim();
-    const title = $('fTitle').value.trim() || (file ? file.name.replace(/\.[^.]+$/, '') : '');
+    const pending = files.filter((x) => x.status !== 'ok');
 
-    if (state.src === 'file' && !file) return formMsg('צריך לבחור קובץ.');
-    if (state.src === 'file' && file.size > MAX_MB * 1024 * 1024) return formMsg('הקובץ גדול מ-' + MAX_MB + 'MB. אפשר להעלות אותו ל-Drive ולשתף כקישור.');
+    if (state.src === 'file' && !pending.length) return formMsg('צריך לבחור לפחות קובץ אחד.');
     if (state.src === 'link' && !/^https?:\/\/\S+$/i.test(link)) return formMsg('הקישור צריך להתחיל ב-https://');
-    if (!title) { formMsg('צריך לתת כותרת.'); $('fTitle').focus(); return; }
+    if (state.src === 'link' && !$('fTitle').value.trim()) { formMsg('צריך לתת כותרת.'); $('fTitle').focus(); return; }
+    if (state.src === 'file' && pending.some((x) => !x.title.trim())) return formMsg('לכל קובץ צריכה להיות כותרת.');
     if (!state.pick.size) return formMsg('צריך לבחור לפחות תווית אחת.');
 
     const btn = $('submitBtn');
-    busy(btn, true, state.src === 'file' ? 'מעלה…' : 'שומר…');
+    const common = { description: $('fDesc').value.trim(), uploader: $('fName').value.trim(), labels: [...state.pick] };
+    store.set('cbt.name', common.uploader);
     formMsg('');
+    busy(btn, true, 'שומר…');
 
     try {
-      const body = {
-        title,
-        description: $('fDesc').value.trim(),
-        uploader: $('fName').value.trim(),
-        labels: [...state.pick],
-      };
-      if (state.src === 'file') body.file = { name: file.name, type: file.type || 'application/octet-stream', data: await readBase64(file) };
-      else body.link = link;
+      if (state.src === 'link') {
+        const data = await api('upload', Object.assign({ title: $('fTitle').value.trim(), link }, common));
+        addedDoc(data.doc);
+        saveCache();
+        resetForm();
+        dlg.close();
+        render();
+        toast('“' + data.doc.title + '” נוסף למאגר');
+        return;
+      }
 
-      const data = await api('upload', body);
-      store.set('cbt.name', body.uploader);
-      const d = data.doc;
-      d._hay = hay(d);
-      state.docs.unshift(d);
-      state.labels = mergeLabels([...state.labels, ...d.labels]);
+      // קבצים: אחד אחרי השני, כדי שכל בקשה תהיה קטנה מספיק לשרת
+      let ok = 0;
+      for (let i = 0; i < pending.length; i++) {
+        const x = pending[i];
+        btn.querySelector('.lbl').textContent = pending.length > 1 ? 'מעלה ' + (i + 1) + ' מתוך ' + pending.length + '…' : 'מעלה…';
+        x.status = 'up';
+        x.error = '';
+        renderFiles();
+        try {
+          const data = await api('upload', Object.assign({
+            title: x.title.trim(),
+            file: { name: x.file.name, type: x.file.type || 'application/octet-stream', data: await readBase64(x.file) },
+          }, common));
+          addedDoc(data.doc);
+          x.status = 'ok';
+          ok++;
+        } catch (err) {
+          if (err instanceof AuthError) throw err;
+          x.status = 'err';
+          x.error = err.message;
+        }
+        renderFiles();
+        render();
+      }
       saveCache();
-      resetForm();
-      dlg.close();
-      render();
-      toast('“' + d.title + '” נוסף למאגר');
+      const failed = files.filter((x) => x.status === 'err').length;
+      if (!failed) {
+        resetForm();
+        dlg.close();
+        toast(ok === 1 ? '“' + pending[0].title.trim() + '” נוסף למאגר' : ok + ' קבצים נוספו למאגר');
+      } else {
+        files = files.filter((x) => x.status !== 'ok');
+        files.forEach((x) => { x.status = 'err'; });
+        renderFiles();
+        formMsg((ok ? (ok === 1 ? 'קובץ אחד הועלה. ' : ok + ' קבצים הועלו. ') : '') + (failed === 1 ? 'קובץ אחד לא הועלה' : failed + ' קבצים לא הועלו') + ' – אפשר ללחוץ שוב על "העלאה" כדי לנסות שוב.');
+      }
     } catch (err) {
       if (!(err instanceof AuthError)) formMsg(err.message);
     } finally {
-      busy(btn, false, 'העלאה');
+      busy(btn, false);
+      updateSubmitLabel();
     }
   }
 
@@ -796,11 +883,7 @@
   $('lblAdd').addEventListener('click', lblAddNew);
   $('lblNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lblAddNew(); } });
 
-  $('fFile').addEventListener('change', () => {
-    const f = $('fFile').files[0];
-    $('fileLabel').textContent = f ? f.name + ' (' + fmtSize(f.size) + ')' : 'בחירת קובץ';
-    if (f && !$('fTitle').value.trim()) $('fTitle').value = f.name.replace(/\.[^.]+$/, '');
-  });
+  $('fFile').addEventListener('change', () => addFiles([...$('fFile').files]));
   const drop = $('srcFile');
   ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, () => drop.classList.add('over')));
   ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, () => drop.classList.remove('over')));

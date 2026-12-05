@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
   <header class="top">
@@ -173,24 +173,25 @@
         </div>
 
         <div id="srcFile" class="drop">
-          <input id="fFile" type="file">
+          <input id="fFile" type="file" multiple aria-label="בחירת קבצים">
           <div class="drop-text">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-5 5m5-5 5 5M5 20h14"/></svg>
-            <strong id="fileLabel">בחירת קובץ</strong>
-            <small>PDF, מצגת, תמונה, שיר, וורד… עד 30MB</small>
+            <strong id="fileLabel">בחירת קבצים</strong>
+            <small>אפשר לבחור כמה קבצים יחד · עד 30MB לקובץ</small>
           </div>
         </div>
+        <ul id="fileList" class="file-list" hidden></ul>
         <label id="srcLink" class="field" hidden>
           <span>קישור (יוטיוב, אתר, Google Drive…)</span>
           <input id="fLink" type="url" inputmode="url" dir="ltr" placeholder="https://">
         </label>
 
-        <label class="field">
+        <label class="field" id="titleField" hidden>
           <span>כותרת</span>
           <input id="fTitle" maxlength="150" placeholder="למשל: כרטיסיות עיוותי חשיבה לילדים">
         </label>
         <label class="field">
-          <span>תיאור <em>(רשות)</em></span>
+          <span>תיאור <em>(רשות, לכל הקבצים)</em></span>
           <textarea id="fDesc" rows="2" maxlength="2000" placeholder="למי זה מתאים, איך משתמשים…"></textarea>
         </label>
 
@@ -253,7 +254,7 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script src="config.js?v=5"></script>
-  <script src="app.js?v=5"></script>
+  <script src="config.js?v=7"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>
