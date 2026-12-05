@@ -19,17 +19,48 @@
         <span class="logo" aria-hidden="true"></span>
         <div>
           <h1>חומרי CBT</h1>
-          <p class="sub">המאגר המשותף של הכיתה</p>
+          <p class="sub">המאגר הפרטי שלנו</p>
         </div>
       </div>
-      <button class="btn primary" id="openUpload" type="button">
+      <div class="top-actions" id="topActions" hidden>
+        <button class="btn ghost user-btn" id="logoutBtn" type="button" title="יציאה">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 17l5-5-5-5M20 12H9M12 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6"/></svg>
+          <span>יציאה</span>
+        </button>
+        <button class="btn primary" id="openUpload" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-5 5m5-5 5 5M5 20h14"/></svg>
         <span>העלאת חומר</span>
-      </button>
+        </button>
+      </div>
     </div>
   </header>
 
   <main class="wrap">
+    <section id="login" class="login" hidden>
+      <div class="login-card">
+        <span class="logo big" aria-hidden="true"></span>
+        <h2>כניסה למאגר</h2>
+        <p class="muted" id="loginIntro">המאגר פרטי. מזינים את כתובת המייל שקיבלה גישה, ונשלח אליה קוד כניסה.</p>
+        <form id="emailForm" novalidate>
+          <label class="field">
+            <span>כתובת מייל</span>
+            <input id="loginEmail" type="email" inputmode="email" autocomplete="email" dir="ltr" required placeholder="name@gmail.com">
+          </label>
+          <button class="btn primary wide" id="sendCodeBtn" type="submit"><span class="spinner" aria-hidden="true"></span><span class="lbl">שליחת קוד</span></button>
+        </form>
+        <form id="otpForm" novalidate hidden>
+          <label class="field">
+            <span>הקוד שנשלח אל <bdi id="otpEmail"></bdi></span>
+            <input id="loginOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" dir="ltr" class="otp" required placeholder="______">
+          </label>
+          <button class="btn primary wide" id="verifyBtn" type="submit"><span class="spinner" aria-hidden="true"></span><span class="lbl">כניסה</span></button>
+          <button class="linkish" id="backToEmail" type="button">שינוי כתובת או שליחה מחדש</button>
+        </form>
+        <p id="loginMsg" class="form-msg" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <div id="app" hidden>
     <section class="controls" aria-label="חיפוש וסינון">
       <label class="search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -44,6 +75,7 @@
             <button type="button" id="modeBtn" class="linkish">כל התוויות שנבחרו</button>
           </span>
           <button type="button" id="clearFilters" class="linkish" hidden>ניקוי סינון</button>
+          <button type="button" id="manageLabels" class="linkish">ניהול תוויות</button>
         </div>
       </div>
     </section>
@@ -51,9 +83,10 @@
     <div id="notice" class="notice" hidden></div>
     <section id="list" class="grid" aria-live="polite"></section>
     <div id="empty" class="empty" hidden></div>
+    </div>
   </main>
 
-  <footer class="wrap foot">הקבצים נשמרים ב-Google Drive של מנהלת המאגר. להעלאה צריך את קוד הכיתה.</footer>
+  <footer class="wrap foot">מאגר פרטי. הקבצים נשמרים ב-Google Drive של בעלת המאגר ומשותפים רק עם מי שקיבל גישה.</footer>
 
   <dialog id="uploadDlg" aria-labelledby="dlgTitle">
     <form id="uploadForm" novalidate>
@@ -65,11 +98,7 @@
       </div>
 
       <div class="dlg-body">
-        <div class="row two">
-          <label class="field">
-            <span>קוד כיתה</span>
-            <input id="fCode" name="code" required autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr">
-          </label>
+        <div class="row">
           <label class="field">
             <span>השם שלך <em>(רשות)</em></span>
             <input id="fName" name="uploader" autocomplete="name" maxlength="60">
@@ -121,6 +150,30 @@
           <span class="spinner" aria-hidden="true"></span>
           <span class="lbl">העלאה</span>
         </button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="labelsDlg" aria-labelledby="lblTitle">
+    <form id="labelsForm" novalidate>
+      <div class="dlg-head">
+        <h2 id="lblTitle">תוויות</h2>
+        <button type="button" class="icon-btn" id="closeLabels" aria-label="סגירה">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="dlg-body">
+        <p class="muted" id="lblIntro"></p>
+        <div class="chips pick" id="lblChips"></div>
+        <div class="new-label">
+          <input id="lblNew" maxlength="40" placeholder="תווית חדשה…" enterkeyhint="done">
+          <button type="button" class="btn ghost" id="lblAdd">הוספה</button>
+        </div>
+        <p id="lblMsg" class="form-msg" role="alert" hidden></p>
+      </div>
+      <div class="dlg-foot">
+        <button type="button" class="btn ghost" id="lblCancel">סגירה</button>
+        <button type="submit" class="btn primary" id="lblSave"><span class="spinner" aria-hidden="true"></span><span class="lbl">שמירה</span></button>
       </div>
     </form>
   </dialog>

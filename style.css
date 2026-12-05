@@ -208,3 +208,33 @@ textarea { resize: vertical; }
   .dlg-foot .btn { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) { dialog[open], .toast { animation: none; } }
+
+/* ---------- login ---------- */
+.login { display: grid; place-items: center; padding-block: 48px; }
+.login-card {
+  width: min(420px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 20px;
+  box-shadow: var(--shadow); padding: 28px 22px; display: grid; gap: 14px; text-align: center;
+}
+.login-card h2 { margin: 0; font-size: 1.35rem; }
+.login-card form { display: grid; gap: 12px; text-align: start; }
+.logo.big { width: 56px; height: 56px; border-radius: 16px; justify-self: center; }
+.muted { margin: 0; color: var(--ink-2); font-size: .94rem; }
+.btn.wide { width: 100%; }
+.otp { font-size: 24px !important; letter-spacing: .35em; text-align: center !important; font-variant-numeric: tabular-nums; }
+.login-card .linkish { justify-self: center; font-size: .9rem; }
+.top-actions { display: flex; gap: 8px; align-items: center; }
+.btn.ghost .spinner { border-color: rgba(0, 0, 0, .15); border-top-color: var(--ink-2); }
+
+/* ---------- labels ---------- */
+.card-tools { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.edit-labels { background: none; border: 0; color: var(--ink-2); font-size: .85rem; display: inline-flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 4px; }
+.edit-labels svg { width: 16px; height: 16px; }
+@media (hover: hover) { .edit-labels:hover { color: var(--accent); } }
+.chip .x { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; margin-inline-start: 2px; font-size: 14px; line-height: 1; background: rgba(0, 0, 0, .08); }
+.manage .chip { cursor: pointer; }
+.manage .chip.del { text-decoration: line-through; opacity: .55; }
+@media (max-width: 640px) {
+  .top .user-btn { width: 44px; padding: 0; }
+  .top .user-btn span { display: none; }
+}
+.form-msg.ok { background: var(--accent-soft); color: var(--accent); }

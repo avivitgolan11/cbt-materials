@@ -4,7 +4,9 @@
   const API = (window.CBT_CONFIG && window.CBT_CONFIG.API_URL || '').trim();
   const DEFAULT_LABELS = ['עיוותי חשיבה', 'ספרים מומלצים', 'שירים', 'משחקים', 'מצגות', 'דיבור חיובי'];
   const MAX_MB = 30;
-  const CACHE_KEY = 'cbt.cache.v1';
+  const CACHE_KEY = 'cbt.cache.v2';
+  const TOKEN_KEY = 'cbt.token';
+  const EMAIL_KEY = 'cbt.email';
 
   const $ = (id) => document.getElementById(id);
   const store = {
@@ -13,6 +15,7 @@
     del(k) { try { localStorage.removeItem(k); } catch (_) {} },
   };
   const state = {
+    token: store.get(TOKEN_KEY) || '',
     docs: [],
     labels: DEFAULT_LABELS.slice(),
     selected: new Set(),
@@ -21,6 +24,7 @@
     loaded: false,
     pick: new Set(),
     src: 'file',
+    loginEmail: store.get(EMAIL_KEY) || '',
   };
 
   /* ---------- utils ---------- */
@@ -29,10 +33,11 @@
     .replace(/[״"׳']/g, '')
     .replace(/\s+/g, ' ').trim();
 
+  const hay = (d) => norm([d.title, d.description, d.uploader, d.fileName, (d.labels || []).join(' ')].join(' '));
+
   function hue(label) {
     let h = 0;
     for (const ch of label) h = (h * 31 + ch.codePointAt(0)) % 360;
-    // מרווחי גוונים רכים, נמנעים מאדום-חזק
     return (h * 7) % 360;
   }
 
@@ -63,15 +68,16 @@
     return isNaN(d) ? '' : d.toLocaleDateString('he-IL', { day: 'numeric', month: 'short', year: 'numeric' });
   };
   const fmtSize = (b) => !b ? '' : b < 1024 * 1024 ? Math.max(1, Math.round(b / 1024)) + 'KB' : (b / 1024 / 1024).toFixed(1) + 'MB';
+  const cleanLabel = (v) => String(v || '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
 
   function typeBadge(doc) {
     if (doc.kind === 'link') {
-      if (/youtu\.?be/i.test(doc.url)) return { t: svg('<path d="M4 7.5c0-1.4 1.1-2.5 2.5-2.5h11C18.9 5 20 6.1 20 7.5v9c0 1.4-1.1 2.5-2.5 2.5h-11C5.1 19 4 17.9 4 16.5z"/><path d="m10 9 5 3-5 3z"/>') };
-      return { t: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>') };
+      if (/youtu\.?be/i.test(doc.url)) return svg('<path d="M4 7.5c0-1.4 1.1-2.5 2.5-2.5h11C18.9 5 20 6.1 20 7.5v9c0 1.4-1.1 2.5-2.5 2.5h-11C5.1 19 4 17.9 4 16.5z"/><path d="m10 9 5 3-5 3z"/>');
+      return svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>');
     }
     const ext = (doc.fileName.split('.').pop() || '').toUpperCase();
-    if (ext && ext.length <= 4 && ext !== doc.fileName.toUpperCase()) return { t: ext };
-    return { t: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>') };
+    if (ext && ext.length <= 4 && ext !== doc.fileName.toUpperCase()) return ext;
+    return svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>');
   }
 
   let toastTimer;
@@ -83,11 +89,128 @@
     toastTimer = setTimeout(() => { t.hidden = true; }, 3500);
   }
 
+  function busy(btn, on, text) {
+    btn.disabled = on;
+    btn.classList.toggle('busy', on);
+    if (text) btn.querySelector('.lbl').textContent = text;
+  }
+
+  /* ---------- API ---------- */
+  class AuthError extends Error {}
+
+  async function api(action, body) {
+    let res;
+    try {
+      // text/plain כדי להימנע מבקשת preflight שחסומה ב-Apps Script
+      res = await fetch(API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(Object.assign({ action, token: state.token }, body || {})),
+      });
+    } catch (_) {
+      throw new Error('אין חיבור לשרת. כדאי לבדוק את האינטרנט ולנסות שוב.');
+    }
+    const data = await res.json();
+    if (data.authError) {
+      logout(true);
+      throw new AuthError(data.error || 'צריך להתחבר מחדש');
+    }
+    if (!data.ok) throw new Error(data.error || 'משהו השתבש');
+    return data;
+  }
+
+  /* ---------- login ---------- */
+  function showLogin() {
+    $('app').hidden = true;
+    $('topActions').hidden = true;
+    $('login').hidden = false;
+    $('emailForm').hidden = false;
+    $('otpForm').hidden = true;
+    $('loginEmail').value = state.loginEmail;
+    loginMsg('');
+    setTimeout(() => $('loginEmail').focus({ preventScroll: true }), 0);
+  }
+
+  function showApp() {
+    $('login').hidden = true;
+    $('app').hidden = false;
+    $('topActions').hidden = false;
+    $('logoutBtn').title = 'יציאה (' + state.loginEmail + ')';
+  }
+
+  function loginMsg(msg, ok) {
+    const m = $('loginMsg');
+    m.textContent = msg;
+    m.hidden = !msg;
+    m.classList.toggle('ok', !!ok);
+  }
+
+  async function sendCode(e) {
+    e.preventDefault();
+    const email = $('loginEmail').value.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return loginMsg('צריך להזין כתובת מייל תקינה.');
+    const btn = $('sendCodeBtn');
+    busy(btn, true, 'שולח…');
+    loginMsg('');
+    try {
+      await api('requestLogin', { email });
+      state.loginEmail = email;
+      store.set(EMAIL_KEY, email);
+      $('otpEmail').textContent = email;
+      $('emailForm').hidden = true;
+      $('otpForm').hidden = false;
+      $('loginOtp').value = '';
+      loginMsg('שלחנו קוד בן 6 ספרות למייל. כדאי לבדוק גם בתיקיית הספאם.', true);
+      $('loginOtp').focus();
+    } catch (err) {
+      loginMsg(err.message);
+    } finally {
+      busy(btn, false, 'שליחת קוד');
+    }
+  }
+
+  async function verifyCode(e) {
+    e.preventDefault();
+    const otp = $('loginOtp').value.replace(/\D/g, '');
+    if (otp.length !== 6) return loginMsg('הקוד צריך להיות 6 ספרות.');
+    const btn = $('verifyBtn');
+    busy(btn, true, 'נכנס…');
+    loginMsg('');
+    try {
+      const data = await api('verifyLogin', { email: state.loginEmail, otp });
+      state.token = data.token;
+      store.set(TOKEN_KEY, data.token);
+      showApp();
+      load();
+    } catch (err) {
+      loginMsg(err.message);
+    } finally {
+      busy(btn, false, 'כניסה');
+    }
+  }
+
+  function logout(expired) {
+    const token = state.token;
+    state.token = '';
+    state.docs = [];
+    state.loaded = false;
+    store.del(TOKEN_KEY);
+    store.del(CACHE_KEY);
+    if (!expired && token) {
+      fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'logout', token }) }).catch(() => {});
+    }
+    if ($('uploadDlg').open) $('uploadDlg').close();
+    if ($('labelsDlg').open) $('labelsDlg').close();
+    $('list').replaceChildren();
+    showLogin();
+    if (expired) loginMsg('צריך להתחבר מחדש.');
+  }
+
   /* ---------- data ---------- */
   function mergeLabels(list) {
     const seen = new Set();
     const out = [];
-    for (const l of [...DEFAULT_LABELS, ...(list || [])]) {
+    for (const l of list || []) {
       const v = String(l || '').trim();
       if (v && !seen.has(v)) { seen.add(v); out.push(v); }
     }
@@ -95,21 +218,18 @@
   }
 
   function applyData(data) {
-    state.docs = (data.docs || []).map((d) => Object.assign(d, {
-      _hay: norm([d.title, d.description, d.uploader, d.fileName, (d.labels || []).join(' ')].join(' ')),
-    }));
+    state.docs = (data.docs || []).map((d) => Object.assign(d, { _hay: hay(d) }));
     state.labels = mergeLabels(data.labels);
+    for (const l of [...state.selected]) if (!state.labels.includes(l)) state.selected.delete(l);
     state.loaded = true;
     render();
   }
 
+  function saveCache() {
+    store.set(CACHE_KEY, JSON.stringify({ docs: state.docs.map(({ _hay, ...d }) => d), labels: state.labels }));
+  }
+
   async function load() {
-    if (!API) {
-      showNotice('האתר עוד לא מחובר לשרת. יש להדביק את כתובת ה-Web App של Apps Script בקובץ config.js.');
-      state.loaded = true;
-      render();
-      return;
-    }
     try {
       const cached = JSON.parse(store.get(CACHE_KEY) || 'null');
       if (cached && cached.docs) applyData(cached);
@@ -117,17 +237,14 @@
     if (!state.loaded) renderSkeleton();
 
     try {
-      const res = await fetch(API + (API.includes('?') ? '&' : '?') + 'action=list&t=' + Date.now());
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error || 'שגיאה');
+      const data = await api('list');
       applyData(data);
-      try { store.set(CACHE_KEY, JSON.stringify({ docs: data.docs, labels: data.labels })); } catch (_) {}
+      saveCache();
       $('notice').hidden = true;
     } catch (err) {
+      if (err instanceof AuthError) return;
       console.error(err);
-      showNotice(state.docs.length
-        ? 'לא הצלחנו לרענן את הרשימה – מוצגת הגרסה השמורה האחרונה.'
-        : 'לא הצלחנו לטעון את החומרים. כדאי לבדוק את החיבור לאינטרנט ולרענן.');
+      showNotice(state.docs.length ? 'לא הצלחנו לרענן את הרשימה – מוצגת הגרסה השמורה האחרונה.' : err.message);
       state.loaded = true;
       render();
     }
@@ -155,17 +272,17 @@
   }
 
   /* ---------- render ---------- */
-  function chip(label, pressed, onclick, count) {
+  function chip(label, pressed, onclick, extra) {
     return el('button', {
-      type: 'button', class: 'chip', 'aria-pressed': pressed ? 'true' : 'false',
-      style: '--h:' + hue(label), onclick,
-    }, label, count != null ? el('span', { class: 'n' }, count) : null);
+      type: 'button', class: 'chip' + (extra && extra.cls ? ' ' + extra.cls : ''),
+      'aria-pressed': pressed ? 'true' : 'false',
+      'aria-label': extra && extra.aria, style: '--h:' + hue(label), onclick,
+    }, label, extra && extra.count != null ? el('span', { class: 'n' }, extra.count) : null, extra && extra.x ? el('span', { class: 'x', 'aria-hidden': 'true' }, '×') : null);
   }
 
   function renderFilters() {
     const counts = labelCounts();
-    const box = $('filterChips');
-    box.replaceChildren(...state.labels.map((l) => chip(l, state.selected.has(l), () => toggleFilter(l), counts.get(l) || 0)));
+    $('filterChips').replaceChildren(...state.labels.map((l) => chip(l, state.selected.has(l), () => toggleFilter(l), { count: counts.get(l) || 0 })));
     $('clearFilters').hidden = !state.selected.size && !state.q;
     $('modeWrap').hidden = state.selected.size < 2;
     $('modeBtn').textContent = state.matchAll ? 'כל התוויות שנבחרו' : 'לפחות אחת מהתוויות';
@@ -177,12 +294,11 @@
   }
 
   function card(d) {
-    const b = typeBadge(d);
     const metaBits = [d.uploader && ('הועלה ע"י ' + d.uploader), fmtDate(d.date), fmtSize(d.size)].filter(Boolean);
     const openTxt = d.kind === 'link' ? 'מעבר לקישור' : 'פתיחת הקובץ';
     return el('article', { class: 'card' },
       el('div', { class: 'card-head' },
-        el('div', { class: 'ftype' }, b.t),
+        el('div', { class: 'ftype' }, typeBadge(d)),
         el('div', { style: 'min-width:0' },
           el('h3', null, el('a', { href: d.url, target: '_blank', rel: 'noopener' }, d.title)),
           metaBits.length ? el('div', { class: 'meta' }, metaBits.join(' · ')) : null,
@@ -190,9 +306,11 @@
       ),
       d.description ? el('p', { class: 'desc' }, d.description) : null,
       d.labels.length ? el('div', { class: 'chips' }, d.labels.map((l) => chip(l, state.selected.has(l), () => toggleFilter(l)))) : null,
-      el('div', { class: 'card-foot' },
+      el('div', { class: 'card-tools' },
         el('a', { class: 'open', href: d.url, target: '_blank', rel: 'noopener' },
           openTxt, svg('<path d="M14 5h5v5M19 5l-8 8M10 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4"/>')),
+        el('button', { type: 'button', class: 'edit-labels', onclick: () => openDocLabels(d) },
+          svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>'), 'עריכת תוויות'),
       ),
     );
   }
@@ -207,7 +325,7 @@
       ? (list.length === total ? total + ' חומרים' : 'נמצאו ' + list.length + ' מתוך ' + total)
       : '';
     const empty = $('empty');
-    if (!list.length && API) {
+    if (!list.length) {
       empty.hidden = false;
       empty.textContent = total ? 'לא נמצאו חומרים שמתאימים לחיפוש. אפשר לנקות את הסינון או לנסות מילה אחרת.' : 'עוד אין חומרים במאגר. אפשר להיות הראשונים להעלות!';
     } else empty.hidden = true;
@@ -239,18 +357,13 @@
   }
 
   function openUpload() {
-    if (!API) { toast('האתר עוד לא מחובר לשרת'); return; }
-    $('fCode').value = store.get('cbt.code') || '';
     $('fName').value = store.get('cbt.name') || '';
-    // תוויות שמסוננות כרגע נבחרות מראש
     state.pick = new Set(state.selected);
     renderPick();
     formMsg('');
     dlg.showModal();
-    (($('fCode').value ? $('fTitle') : $('fCode'))).focus({ preventScroll: true });
+    $('fTitle').focus({ preventScroll: true });
   }
-
-  function closeUpload() { dlg.close(); }
 
   function resetForm() {
     $('fFile').value = '';
@@ -266,7 +379,7 @@
   function formMsg(msg) { const m = $('formMsg'); m.textContent = msg; m.hidden = !msg; if (msg) m.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
 
   function addNewLabel() {
-    const v = $('fNewLabel').value.replace(/,/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+    const v = cleanLabel($('fNewLabel').value);
     if (!v) return;
     if (!state.labels.includes(v)) state.labels.push(v);
     state.pick.add(v);
@@ -286,27 +399,23 @@
   async function submit(e) {
     e.preventDefault();
     addNewLabel();
-    const code = $('fCode').value.trim();
     const file = $('fFile').files[0];
     const link = $('fLink').value.trim();
     const title = $('fTitle').value.trim() || (file ? file.name.replace(/\.[^.]+$/, '') : '');
 
-    if (!code) return formMsg('צריך להזין את קוד הכיתה.'), $('fCode').focus();
     if (state.src === 'file' && !file) return formMsg('צריך לבחור קובץ.');
     if (state.src === 'file' && file.size > MAX_MB * 1024 * 1024) return formMsg('הקובץ גדול מ-' + MAX_MB + 'MB. אפשר להעלות אותו ל-Drive ולשתף כקישור.');
     if (state.src === 'link' && !/^https?:\/\/\S+$/i.test(link)) return formMsg('הקישור צריך להתחיל ב-https://');
-    if (!title) return formMsg('צריך לתת כותרת.'), $('fTitle').focus();
+    if (!title) { formMsg('צריך לתת כותרת.'); $('fTitle').focus(); return; }
     if (!state.pick.size) return formMsg('צריך לבחור לפחות תווית אחת.');
 
     const btn = $('submitBtn');
-    btn.disabled = true;
-    btn.classList.add('busy');
-    btn.querySelector('.lbl').textContent = state.src === 'file' ? 'מעלה…' : 'שומר…';
+    busy(btn, true, state.src === 'file' ? 'מעלה…' : 'שומר…');
     formMsg('');
 
     try {
       const body = {
-        action: 'upload', code, title,
+        title,
         description: $('fDesc').value.trim(),
         uploader: $('fName').value.trim(),
         labels: [...state.pick],
@@ -314,31 +423,128 @@
       if (state.src === 'file') body.file = { name: file.name, type: file.type || 'application/octet-stream', data: await readBase64(file) };
       else body.link = link;
 
-      // text/plain כדי להימנע מבקשת preflight שחסומה ב-Apps Script
-      const res = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) });
-      const data = await res.json();
-      if (!data.ok) {
-        if (data.badCode) $('fCode').focus();
-        throw new Error(data.error || 'ההעלאה נכשלה');
-      }
-      store.set('cbt.code', code);
+      const data = await api('upload', body);
       store.set('cbt.name', body.uploader);
       const d = data.doc;
-      d._hay = norm([d.title, d.description, d.uploader, d.fileName, d.labels.join(' ')].join(' '));
+      d._hay = hay(d);
       state.docs.unshift(d);
       state.labels = mergeLabels([...state.labels, ...d.labels]);
-      try { store.del(CACHE_KEY); } catch (_) {}
+      saveCache();
       resetForm();
-      closeUpload();
+      dlg.close();
       render();
       toast('“' + d.title + '” נוסף למאגר');
     } catch (err) {
-      console.error(err);
-      formMsg(err.message === 'Failed to fetch' ? 'אין חיבור לשרת. כדאי לנסות שוב.' : err.message);
+      if (!(err instanceof AuthError)) formMsg(err.message);
     } finally {
-      btn.disabled = false;
-      btn.classList.remove('busy');
-      btn.querySelector('.lbl').textContent = 'העלאה';
+      busy(btn, false, 'העלאה');
+    }
+  }
+
+  /* ---------- labels dialog: per document, or manage all ---------- */
+  const ldlg = $('labelsDlg');
+  const lstate = { mode: 'doc', doc: null, pick: new Set(), add: [], del: new Set() };
+
+  function lblMsg(msg) { const m = $('lblMsg'); m.textContent = msg; m.hidden = !msg; }
+
+  function renderLblChips() {
+    const box = $('lblChips');
+    box.classList.toggle('manage', lstate.mode === 'manage');
+    if (lstate.mode === 'doc') {
+      const all = mergeLabels([...state.labels, ...lstate.pick]);
+      box.replaceChildren(...all.map((l) => chip(l, lstate.pick.has(l), () => {
+        lstate.pick.has(l) ? lstate.pick.delete(l) : lstate.pick.add(l);
+        renderLblChips();
+      })));
+    } else {
+      const counts = labelCounts();
+      const all = mergeLabels([...state.labels, ...lstate.add]);
+      box.replaceChildren(...all.map((l) => {
+        const del = lstate.del.has(l);
+        const n = counts.get(l) || 0;
+        return chip(l, false, () => {
+          del ? lstate.del.delete(l) : lstate.del.add(l);
+          renderLblChips();
+        }, { x: !del, cls: del ? 'del' : '', count: n || null, aria: (del ? 'ביטול מחיקה של ' : 'מחיקת התווית ') + l });
+      }));
+      const n = lstate.del.size;
+      $('lblSave').querySelector('.lbl').textContent = n ? 'שמירה (מחיקת ' + n + ')' : 'שמירה';
+    }
+  }
+
+  function openDocLabels(d) {
+    lstate.mode = 'doc';
+    lstate.doc = d;
+    lstate.pick = new Set(d.labels);
+    $('lblTitle').textContent = 'תוויות של החומר';
+    $('lblIntro').textContent = '“' + d.title + '” – לוחצים על תווית כדי להוסיף או להוריד אותה.';
+    $('lblSave').querySelector('.lbl').textContent = 'שמירה';
+    $('lblNew').value = '';
+    lblMsg('');
+    renderLblChips();
+    ldlg.showModal();
+  }
+
+  function openManage() {
+    lstate.mode = 'manage';
+    lstate.add = [];
+    lstate.del = new Set();
+    $('lblTitle').textContent = 'ניהול תוויות';
+    $('lblIntro').textContent = 'אפשר להוסיף תוויות חדשות, או ללחוץ על תווית כדי למחוק אותה. מחיקה מורידה את התווית מכל החומרים.';
+    $('lblNew').value = '';
+    lblMsg('');
+    renderLblChips();
+    ldlg.showModal();
+  }
+
+  function lblAddNew() {
+    const v = cleanLabel($('lblNew').value);
+    if (!v) return;
+    $('lblNew').value = '';
+    if (lstate.mode === 'doc') lstate.pick.add(v);
+    else if (!state.labels.includes(v) && !lstate.add.includes(v)) lstate.add.push(v);
+    else lstate.del.delete(v);
+    renderLblChips();
+  }
+
+  async function saveLabels(e) {
+    e.preventDefault();
+    lblAddNew();
+    const btn = $('lblSave');
+    lblMsg('');
+    try {
+      if (lstate.mode === 'doc') {
+        if (!lstate.pick.size) return lblMsg('צריך להשאיר לפחות תווית אחת.');
+        busy(btn, true, 'שומר…');
+        const data = await api('updateLabels', { id: lstate.doc.id, labels: [...lstate.pick] });
+        lstate.doc.labels = data.labels;
+        lstate.doc._hay = hay(lstate.doc);
+        state.labels = mergeLabels([...state.labels, ...data.labels]);
+        toast('התוויות עודכנו');
+      } else {
+        if (!lstate.add.length && !lstate.del.size) { ldlg.close(); return; }
+        busy(btn, true, 'שומר…');
+        for (const l of lstate.add) if (!lstate.del.has(l)) await api('addLabel', { label: l });
+        for (const l of lstate.del) {
+          if (lstate.add.includes(l)) continue;
+          await api('deleteLabel', { label: l });
+          state.labels = state.labels.filter((x) => x !== l);
+          state.selected.delete(l);
+          for (const d of state.docs) {
+            if (d.labels.includes(l)) { d.labels = d.labels.filter((x) => x !== l); d._hay = hay(d); }
+          }
+        }
+        state.labels = mergeLabels([...state.labels, ...lstate.add.filter((l) => !lstate.del.has(l))]);
+        toast('התוויות עודכנו');
+      }
+      saveCache();
+      ldlg.close();
+      render();
+    } catch (err) {
+      if (!(err instanceof AuthError)) lblMsg(err.message);
+    } finally {
+      busy(btn, false);
+      if (lstate.mode === 'doc') btn.querySelector('.lbl').textContent = 'שמירה';
     }
   }
 
@@ -352,15 +558,32 @@
     state.selected.clear(); state.q = ''; $('q').value = ''; render();
   });
   $('modeBtn').addEventListener('click', () => { state.matchAll = !state.matchAll; render(); });
+  $('manageLabels').addEventListener('click', openManage);
+
+  $('emailForm').addEventListener('submit', sendCode);
+  $('otpForm').addEventListener('submit', verifyCode);
+  $('backToEmail').addEventListener('click', () => { $('otpForm').hidden = true; $('emailForm').hidden = false; loginMsg(''); $('loginEmail').focus(); });
+  $('loginOtp').addEventListener('input', (e) => {
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6);
+    if (e.target.value.length === 6) $('otpForm').requestSubmit();
+  });
+  $('logoutBtn').addEventListener('click', () => logout(false));
 
   $('openUpload').addEventListener('click', openUpload);
-  $('closeUpload').addEventListener('click', closeUpload);
-  $('cancelUpload').addEventListener('click', closeUpload);
-  dlg.addEventListener('click', (e) => { if (e.target === dlg) closeUpload(); });
+  $('closeUpload').addEventListener('click', () => dlg.close());
+  $('cancelUpload').addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
   $('uploadForm').addEventListener('submit', submit);
   $('addLabel').addEventListener('click', addNewLabel);
   $('fNewLabel').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addNewLabel(); } });
   document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => setSrc(b.dataset.src)));
+
+  $('closeLabels').addEventListener('click', () => ldlg.close());
+  $('lblCancel').addEventListener('click', () => ldlg.close());
+  ldlg.addEventListener('click', (e) => { if (e.target === ldlg) ldlg.close(); });
+  $('labelsForm').addEventListener('submit', saveLabels);
+  $('lblAdd').addEventListener('click', lblAddNew);
+  $('lblNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lblAddNew(); } });
 
   $('fFile').addEventListener('change', () => {
     const f = $('fFile').files[0];
@@ -371,6 +594,14 @@
   ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, () => drop.classList.add('over')));
   ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, () => drop.classList.remove('over')));
 
-  render();
-  load();
+  if (!API) {
+    $('login').hidden = false;
+    $('emailForm').hidden = true;
+    loginMsg('האתר עוד לא מחובר לשרת (config.js).');
+  } else if (state.token) {
+    showApp();
+    load();
+  } else {
+    showLogin();
+  }
 })();
