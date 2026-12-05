@@ -13,7 +13,7 @@ const DOCS_SHEET = 'מסמכים';
 const LABELS_SHEET = 'תוויות';
 const ACCESS_SHEET = 'גישה';
 const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה'];
-const ACCESS_HEADERS = ['מייל', 'שם (רשות)', 'הערות'];
+const ACCESS_HEADERS = ['מייל', 'שם (רשות)', 'הערות', 'מנהלת? (כן)'];
 const MAX_BYTES = 30 * 1024 * 1024; // 30MB לקובץ
 const MAX_LABELS = 12;
 const SESSION_DAYS = 180;
@@ -43,11 +43,29 @@ function doPost(e) {
     const email = auth_(req.token);
     if (!email) return json_({ ok: false, authError: true, error: 'צריך להתחבר מחדש' });
 
-    if (req.action === 'list') return json_(Object.assign({ ok: true, me: email }, listAll_()));
+    const admin = isAdmin_(email);
+
+    if (req.action === 'list') {
+      const out = Object.assign({ ok: true, me: email, isAdmin: admin }, listAll_(email, admin));
+      if (admin) {
+        const store = getStore_();
+        out.links = { folder: store.folder.getUrl(), sheet: store.ss.getUrl() };
+      }
+      return json_(out);
+    }
     if (req.action === 'upload') return json_(upload_(req, email));
     if (req.action === 'updateLabels') return json_(updateLabels_(req.id, req.labels));
     if (req.action === 'addLabel') return json_(addLabel_(req.label));
+    if (req.action === 'deleteDoc') return json_(deleteDoc_(req.id, email, admin));
+
+    // פעולות ניהול – רק למנהלות
+    if (/^(deleteLabel|admin)/.test(req.action) && !admin) return json_({ ok: false, error: 'הפעולה הזו זמינה רק למנהלות' });
     if (req.action === 'deleteLabel') return json_(deleteLabel_(req.label));
+    if (req.action === 'adminUsers') return json_({ ok: true, users: listUsers_() });
+    if (req.action === 'adminAddUser') return json_(addUser_(req.email, req.name, !!req.admin));
+    if (req.action === 'adminRemoveUser') return json_(removeUser_(req.email));
+    if (req.action === 'adminSetRole') return json_(setRole_(req.email, !!req.admin));
+    if (req.action === 'adminUpdateDoc') return json_(updateDoc_(req.id, req.title, req.description, req.labels));
     if (req.action === 'logout') {
       PropertiesService.getScriptProperties().deleteProperty('sess_' + req.token);
       return json_({ ok: true });
@@ -156,17 +174,33 @@ function ownerEmail_() {
   return normEmail_(Session.getEffectiveUser().getEmail());
 }
 
-function allowedEmails_() {
+/** שורות לשונית "גישה": [{row, email, name, admin}] (מחושב פעם אחת לבקשה) */
+let ACCESS_ROWS_;
+function accessRows_() {
+  if (ACCESS_ROWS_) return ACCESS_ROWS_;
   const store = getStore_();
-  const out = [ownerEmail_()];
+  const rows = [];
   const last = store.access.getLastRow();
   if (last >= 2) {
-    store.access.getRange(2, 1, last - 1, 1).getValues().forEach(function (r) {
+    store.access.getRange(2, 1, last - 1, 4).getValues().forEach(function (r, i) {
       const e = normEmail_(r[0]);
-      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && out.indexOf(e) === -1) out.push(e);
+      if (!validEmail_(e)) return;
+      if (rows.some(function (x) { return x.email === e; })) return;
+      rows.push({ row: i + 2, email: e, name: String(r[1] || ""), admin: /^(כן|yes|y|true|admin|מנהלת|מנהל|v|✓)$/i.test(String(r[3]).trim()) || r[3] === true });
     });
   }
-  return out;
+  ACCESS_ROWS_ = rows;
+  return rows;
+}
+
+function allowedEmails_() {
+  const owner = ownerEmail_();
+  return [owner].concat(accessRows_().map(function (r) { return r.email; }).filter(function (e) { return e !== owner; }));
+}
+
+function isAdmin_(email) {
+  if (email === ownerEmail_()) return true;
+  return accessRows_().some(function (r) { return r.email === email && r.admin; });
 }
 
 /** משתף את תיקיית הקבצים (צפייה) עם כל המורשים, ומסיר מי שנמחק מהרשימה. */
@@ -198,7 +232,7 @@ function syncAccess_(allowed) {
 
 /* ---------- חומרים ---------- */
 
-function listAll_() {
+function listAll_(me, admin) {
   const store = getStore_();
   const values = store.docs.getDataRange().getValues();
   const docs = [];
@@ -216,6 +250,7 @@ function listAll_() {
       fileName: String(r[7] || ''),
       size: Number(r[8]) || 0,
       url: String(r[9] || ''),
+      canDelete: !!admin || (!!me && normEmail_(r[11]) === me),
     });
   }
   docs.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
@@ -289,7 +324,7 @@ function upload_(req, email) {
     ok: true,
     doc: {
       id: doc.id, date: doc.date.toISOString(), title: doc.title, description: description,
-      labels: labels, uploader: uploader, kind: kind, fileName: fileName, size: size, url: url,
+      labels: labels, uploader: uploader, kind: kind, fileName: fileName, size: size, url: url, canDelete: true,
     },
   };
 }
@@ -476,6 +511,136 @@ function deleteLabel_(raw) {
       });
       range.setValues(vals);
     }
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true };
+}
+
+function validEmail_(e) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || ''));
+}
+
+/* ---------- ניהול (מנהלות) ---------- */
+
+function ensureAccessHeader_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('ACCESS_V3') === 'yes') return;
+  const sh = getStore_().access;
+  sh.getRange(1, 1, 1, ACCESS_HEADERS.length).setValues([ACCESS_HEADERS]).setFontWeight('bold');
+  sh.getRange(2, 3).getValue() && String(sh.getRange(2, 1).getValue()).trim() === '' &&
+    sh.getRange(2, 3).setValue('כאן מוסיפים כתובות מייל (עמודה A). בעמודה D כותבים "כן" כדי לתת הרשאת ניהול. אפשר לנהל גם מפאנל הניהול באתר.');
+  props.setProperty('ACCESS_V3', 'yes');
+}
+
+function listUsers_() {
+  ensureAccessHeader_();
+  const owner = ownerEmail_();
+  const users = [{ email: owner, name: 'בעלת המאגר', admin: true, owner: true }];
+  accessRows_().forEach(function (r) {
+    if (r.email !== owner) users.push({ email: r.email, name: r.name, admin: r.admin, owner: false });
+  });
+  return users;
+}
+
+function addUser_(rawEmail, rawName, admin) {
+  ensureAccessHeader_();
+  const email = normEmail_(rawEmail);
+  if (!validEmail_(email)) return { ok: false, error: 'כתובת המייל לא תקינה' };
+  if (email === ownerEmail_() || accessRows_().some(function (r) { return r.email === email; })) {
+    return { ok: false, error: 'הכתובת כבר ברשימה' };
+  }
+  const store = getStore_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    store.access.appendRow([email, safe_(clean_(rawName, 60)), '', admin ? 'כן' : '']);
+  } finally {
+    lock.releaseLock();
+  }
+  ACCESS_ROWS_ = null;
+  syncAccess_(allowedEmails_());
+  return { ok: true, users: listUsers_() };
+}
+
+function removeUser_(rawEmail) {
+  const email = normEmail_(rawEmail);
+  if (email === ownerEmail_()) return { ok: false, error: 'אי אפשר להסיר את בעלת המאגר' };
+  const store = getStore_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    // מוחקים מהסוף להתחלה כדי שמספרי השורות לא יזוזו
+    accessRows_().filter(function (r) { return r.email === email; })
+      .sort(function (a, b) { return b.row - a.row; })
+      .forEach(function (r) { store.access.deleteRow(r.row); });
+  } finally {
+    lock.releaseLock();
+  }
+  ACCESS_ROWS_ = null;
+  syncAccess_(allowedEmails_());
+  // ניתוק מיידי של כניסות פעילות של הכתובת
+  const props = PropertiesService.getScriptProperties();
+  const all = props.getProperties();
+  Object.keys(all).forEach(function (k) {
+    if (k.indexOf('sess_') !== 0) return;
+    try { if (JSON.parse(all[k]).e === email) props.deleteProperty(k); } catch (_) {}
+  });
+  return { ok: true, users: listUsers_() };
+}
+
+function setRole_(rawEmail, admin) {
+  ensureAccessHeader_();
+  const email = normEmail_(rawEmail);
+  if (email === ownerEmail_()) return { ok: false, error: 'בעלת המאגר תמיד מנהלת' };
+  const row = accessRows_().filter(function (r) { return r.email === email; })[0];
+  if (!row) return { ok: false, error: 'הכתובת לא ברשימה' };
+  getStore_().access.getRange(row.row, 4).setValue(admin ? 'כן' : '');
+  ACCESS_ROWS_ = null;
+  return { ok: true, users: listUsers_() };
+}
+
+function findDocRow_(store, id) {
+  const ids = store.docs.getRange(1, 1, Math.max(store.docs.getLastRow(), 1), 1).getValues();
+  for (let i = 1; i < ids.length; i++) if (String(ids[i][0]) === String(id)) return i + 1;
+  return 0;
+}
+
+function updateDoc_(id, rawTitle, rawDesc, rawLabels) {
+  const title = clean_(rawTitle, 150);
+  const description = clean_(rawDesc, 2000);
+  const labels = cleanLabels_(rawLabels);
+  if (!title) return { ok: false, error: 'צריך כותרת' };
+  if (!labels.length) return { ok: false, error: 'צריך להשאיר לפחות תווית אחת' };
+  const store = getStore_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const row = findDocRow_(store, id);
+    if (!row) return { ok: false, error: 'החומר לא נמצא (אולי נמחק)' };
+    store.docs.getRange(row, 3, 1, 3).setValues([[safe_(title), safe_(description), safe_(labels.join(', '))]]);
+    ensureLabels_(store, labels);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, title: title, description: description, labels: labels };
+}
+
+/** מחיקת חומר: מנהלות – כל חומר; משתמשות – רק מה שהן העלו. הקובץ עובר לאשפה ב-Drive (אפשר לשחזר 30 יום). */
+function deleteDoc_(id, email, admin) {
+  const store = getStore_();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const row = findDocRow_(store, id);
+    if (!row) return { ok: false, error: 'החומר לא נמצא (אולי כבר נמחק)' };
+    const r = store.docs.getRange(row, 1, 1, HEADERS.length).getValues()[0];
+    if (!admin && normEmail_(r[11]) !== email) return { ok: false, error: 'אפשר למחוק רק חומרים שהעלית בעצמך' };
+    const fileId = String(r[10] || '');
+    if (fileId) {
+      try { DriveApp.getFileById(fileId).setTrashed(true); } catch (_) { /* הקובץ כבר נמחק */ }
+    }
+    store.docs.deleteRow(row);
   } finally {
     lock.releaseLock();
   }
