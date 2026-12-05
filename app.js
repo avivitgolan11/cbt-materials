@@ -25,7 +25,25 @@
     pick: new Set(),
     src: 'file',
     loginEmail: store.get(EMAIL_KEY) || '',
+    isAdmin: false,
+    links: null,
+    users: [],
   };
+
+  /** כפתור מחיקה בשתי לחיצות: הראשונה "מחמשת", השנייה מבצעת (בלי חלונות קופצים) */
+  function armed(btn, armedText, action) {
+    if (btn.classList.contains('armed')) {
+      clearTimeout(btn._t);
+      btn.classList.remove('armed');
+      action();
+      return;
+    }
+    const label = btn.querySelector('.lbl') || btn;
+    const orig = label.textContent;
+    btn.classList.add('armed');
+    label.textContent = armedText;
+    btn._t = setTimeout(() => { btn.classList.remove('armed'); label.textContent = orig; }, 4000);
+  }
 
   /* ---------- utils ---------- */
   const norm = (s) => String(s || '').toLowerCase()
@@ -199,6 +217,10 @@
     if (!expired && token) {
       fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'logout', token }) }).catch(() => {});
     }
+    state.isAdmin = false;
+    state.users = [];
+    $('admin').hidden = true;
+    $('adminBtn').hidden = true;
     if ($('uploadDlg').open) $('uploadDlg').close();
     if ($('labelsDlg').open) $('labelsDlg').close();
     $('list').replaceChildren();
@@ -221,12 +243,34 @@
     state.docs = (data.docs || []).map((d) => Object.assign(d, { _hay: hay(d) }));
     state.labels = mergeLabels(data.labels);
     for (const l of [...state.selected]) if (!state.labels.includes(l)) state.selected.delete(l);
+    if ('isAdmin' in data) {
+      state.isAdmin = !!data.isAdmin;
+      state.links = data.links || null;
+    }
+    $('adminBtn').hidden = !state.isAdmin;
+    $('manageLabels').hidden = !state.isAdmin;
     state.loaded = true;
     render();
+    if (!$('admin').hidden) renderAdmin();
   }
 
   function saveCache() {
-    store.set(CACHE_KEY, JSON.stringify({ docs: state.docs.map(({ _hay, ...d }) => d), labels: state.labels }));
+    store.set(CACHE_KEY, JSON.stringify({ docs: state.docs.map(({ _hay, ...d }) => d), labels: state.labels, isAdmin: state.isAdmin, links: state.links }));
+  }
+
+  async function deleteDoc(d, btn) {
+    btn.disabled = true;
+    try {
+      await api('deleteDoc', { id: d.id });
+      state.docs = state.docs.filter((x) => x.id !== d.id);
+      saveCache();
+      render();
+      if (!$('admin').hidden) renderAdmin();
+      toast('“' + d.title + '” נמחק');
+    } catch (err) {
+      btn.disabled = false;
+      if (!(err instanceof AuthError)) toast(err.message);
+    }
   }
 
   async function load() {
@@ -309,8 +353,14 @@
       el('div', { class: 'card-tools' },
         el('a', { class: 'open', href: d.url, target: '_blank', rel: 'noopener' },
           openTxt, svg('<path d="M14 5h5v5M19 5l-8 8M10 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-4"/>')),
-        el('button', { type: 'button', class: 'edit-labels', onclick: () => openDocLabels(d) },
-          svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>'), 'עריכת תוויות'),
+        el('span', { class: 'right' },
+          el('button', { type: 'button', class: 'edit-labels', onclick: () => (state.isAdmin ? openEditDoc(d) : openDocLabels(d)) },
+            svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>'), el('span', { class: 'lbl' }, state.isAdmin ? 'עריכה' : 'עריכת תוויות')),
+          d.canDelete ? el('button', {
+            type: 'button', class: 'edit-labels del', 'aria-label': 'מחיקת ' + d.title,
+            onclick: (e) => armed(e.currentTarget, 'בטוח? למחוק', () => deleteDoc(d, e.currentTarget)),
+          }, svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'), el('span', { class: 'lbl' }, 'מחיקה')) : null,
+        ),
       ),
     );
   }
@@ -450,7 +500,7 @@
   function renderLblChips() {
     const box = $('lblChips');
     box.classList.toggle('manage', lstate.mode === 'manage');
-    if (lstate.mode === 'doc') {
+    if (lstate.mode === 'doc' || lstate.mode === 'edit') {
       const all = mergeLabels([...state.labels, ...lstate.pick]);
       box.replaceChildren(...all.map((l) => chip(l, lstate.pick.has(l), () => {
         lstate.pick.has(l) ? lstate.pick.delete(l) : lstate.pick.add(l);
@@ -472,12 +522,20 @@
     }
   }
 
-  function openDocLabels(d) {
-    lstate.mode = 'doc';
+  function openEditDoc(d) {
+    openDocLabels(d, true);
+  }
+
+  function openDocLabels(d, full) {
+    lstate.mode = full ? 'edit' : 'doc';
     lstate.doc = d;
     lstate.pick = new Set(d.labels);
-    $('lblTitle').textContent = 'תוויות של החומר';
-    $('lblIntro').textContent = '“' + d.title + '” – לוחצים על תווית כדי להוסיף או להוריד אותה.';
+    $('lblFields').hidden = !full;
+    $('eTitle').value = d.title;
+    $('eDesc').value = d.description || '';
+    $('lblTitle').textContent = full ? 'עריכת חומר' : 'תוויות של החומר';
+    $('lblIntro').textContent = full ? '' : '“' + d.title + '” – לוחצים על תווית כדי להוסיף או להוריד אותה.';
+    $('lblIntro').hidden = !!full;
     $('lblSave').querySelector('.lbl').textContent = 'שמירה';
     $('lblNew').value = '';
     lblMsg('');
@@ -489,6 +547,8 @@
     lstate.mode = 'manage';
     lstate.add = [];
     lstate.del = new Set();
+    $('lblFields').hidden = true;
+    $('lblIntro').hidden = false;
     $('lblTitle').textContent = 'ניהול תוויות';
     $('lblIntro').textContent = 'אפשר להוסיף תוויות חדשות, או ללחוץ על תווית כדי למחוק אותה. מחיקה מורידה את התווית מכל החומרים.';
     $('lblNew').value = '';
@@ -501,7 +561,7 @@
     const v = cleanLabel($('lblNew').value);
     if (!v) return;
     $('lblNew').value = '';
-    if (lstate.mode === 'doc') lstate.pick.add(v);
+    if (lstate.mode !== 'manage') lstate.pick.add(v);
     else if (!state.labels.includes(v) && !lstate.add.includes(v)) lstate.add.push(v);
     else lstate.del.delete(v);
     renderLblChips();
@@ -513,7 +573,17 @@
     const btn = $('lblSave');
     lblMsg('');
     try {
-      if (lstate.mode === 'doc') {
+      if (lstate.mode === 'edit') {
+        const title = $('eTitle').value.trim();
+        if (!title) return lblMsg('צריך כותרת.');
+        if (!lstate.pick.size) return lblMsg('צריך להשאיר לפחות תווית אחת.');
+        busy(btn, true, 'שומר…');
+        const data = await api('adminUpdateDoc', { id: lstate.doc.id, title, description: $('eDesc').value.trim(), labels: [...lstate.pick] });
+        Object.assign(lstate.doc, { title: data.title, description: data.description, labels: data.labels });
+        lstate.doc._hay = hay(lstate.doc);
+        state.labels = mergeLabels([...state.labels, ...data.labels]);
+        toast('החומר עודכן');
+      } else if (lstate.mode === 'doc') {
         if (!lstate.pick.size) return lblMsg('צריך להשאיר לפחות תווית אחת.');
         busy(btn, true, 'שומר…');
         const data = await api('updateLabels', { id: lstate.doc.id, labels: [...lstate.pick] });
@@ -540,11 +610,146 @@
       saveCache();
       ldlg.close();
       render();
+      if (!$('admin').hidden) renderAdmin();
     } catch (err) {
       if (!(err instanceof AuthError)) lblMsg(err.message);
     } finally {
       busy(btn, false);
-      if (lstate.mode === 'doc') btn.querySelector('.lbl').textContent = 'שמירה';
+      if (lstate.mode !== 'manage') btn.querySelector('.lbl').textContent = 'שמירה';
+    }
+  }
+
+  /* ---------- admin panel ---------- */
+  let adminTab = 'access';
+
+  function showAdmin(on) {
+    $('admin').hidden = !on;
+    $('app').hidden = on;
+    $('adminBtn').classList.toggle('on', on);
+    window.scrollTo(0, 0);
+    if (on) {
+      renderAdmin();
+      loadUsers();
+    }
+  }
+
+  function setTab(tab) {
+    adminTab = tab;
+    document.querySelectorAll('.tabs button').forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab; });
+    renderAdmin();
+  }
+
+  function userMsg(msg, ok) { const m = $('userMsg'); m.textContent = msg; m.hidden = !msg; m.classList.toggle('ok', !!ok); }
+
+  async function loadUsers() {
+    try {
+      const data = await api('adminUsers');
+      state.users = data.users;
+      renderUsers();
+    } catch (err) {
+      if (!(err instanceof AuthError)) userMsg(err.message);
+    }
+  }
+
+  function renderUsers() {
+    $('userCount').textContent = '(' + state.users.length + ')';
+    $('userList').replaceChildren(...state.users.map((u) => el('li', null,
+      el('div', { class: 'main' },
+        el('strong', { dir: 'ltr', style: 'text-align:right' }, u.email),
+        el('span', { class: 'sub2' }, [u.name, u.owner ? 'בעלת המאגר' : null].filter(Boolean).join(' · ') || ' '),
+      ),
+      u.admin ? el('span', { class: 'badge' }, 'מנהלת') : null,
+      u.owner ? null : el('div', { class: 'acts' },
+        el('button', {
+          type: 'button', class: 'btn ghost sm',
+          onclick: (e) => userAction(e.currentTarget, 'adminSetRole', { email: u.email, admin: !u.admin }, u.admin ? 'הרשאת הניהול הוסרה' : 'עכשיו ' + u.email + ' מנהלת'),
+        }, el('span', { class: 'lbl' }, u.admin ? 'הסרת ניהול' : 'הפיכה למנהלת')),
+        el('button', {
+          type: 'button', class: 'btn ghost sm danger',
+          onclick: (e) => { const b = e.currentTarget; armed(b, 'בטוח? להסיר', () => userAction(b, 'adminRemoveUser', { email: u.email }, 'הגישה של ' + u.email + ' הוסרה')); },
+        }, el('span', { class: 'lbl' }, 'הסרת גישה')),
+      ),
+    )));
+  }
+
+  async function userAction(btn, action, body, doneMsg) {
+    btn.disabled = true;
+    userMsg('');
+    try {
+      const data = await api(action, body);
+      state.users = data.users;
+      renderUsers();
+      toast(doneMsg);
+    } catch (err) {
+      btn.disabled = false;
+      if (!(err instanceof AuthError)) userMsg(err.message);
+    }
+  }
+
+  async function addUser(e) {
+    e.preventDefault();
+    const email = $('uEmail').value.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return userMsg('צריך כתובת מייל תקינה.');
+    const btn = $('addUserBtn');
+    busy(btn, true, 'מוסיף…');
+    userMsg('');
+    try {
+      const data = await api('adminAddUser', { email, name: $('uName').value.trim(), admin: $('uAdmin').checked });
+      state.users = data.users;
+      renderUsers();
+      $('uEmail').value = '';
+      $('uName').value = '';
+      $('uAdmin').checked = false;
+      userMsg(email + ' נוספה. אפשר לשלוח לה את כתובת האתר: ' + location.origin + location.pathname, true);
+    } catch (err) {
+      if (!(err instanceof AuthError)) userMsg(err.message);
+    } finally {
+      busy(btn, false, 'הוספה');
+    }
+  }
+
+  function renderAdmin() {
+    if (adminTab === 'docs') {
+      const words = norm($('adminQ').value).split(' ').filter(Boolean);
+      const docs = state.docs.filter((d) => words.every((w) => d._hay.includes(w)));
+      $('docRows').replaceChildren(...(docs.length ? docs.map((d) => el('li', null,
+        el('div', { class: 'main' },
+          el('strong', null, el('a', { href: d.url, target: '_blank', rel: 'noopener', style: 'color:inherit' }, d.title)),
+          el('span', { class: 'sub2' }, [d.labels.join(', '), d.uploader, fmtDate(d.date)].filter(Boolean).join(' · ')),
+        ),
+        el('div', { class: 'acts' },
+          el('button', { type: 'button', class: 'btn ghost sm', onclick: () => openEditDoc(d) }, 'עריכה'),
+          el('button', {
+            type: 'button', class: 'btn ghost sm danger',
+            onclick: (e) => { const b = e.currentTarget; armed(b, 'בטוח? למחוק', () => deleteDoc(d, b)); },
+          }, el('span', { class: 'lbl' }, 'מחיקה')),
+        ),
+      )) : [el('li', null, el('span', { class: 'muted' }, 'אין חומרים'))]));
+    } else if (adminTab === 'labels') {
+      const counts = labelCounts();
+      $('adminLabelChips').replaceChildren(...state.labels.map((l) => chip(l, false, null, { count: counts.get(l) || 0 })));
+    } else if (adminTab === 'overview') {
+      const files = state.docs.filter((d) => d.kind === 'file');
+      const bytes = files.reduce((s, d) => s + (d.size || 0), 0);
+      const stat = (n, t) => el('div', { class: 'stat' }, el('b', null, n), el('span', null, t));
+      $('stats').replaceChildren(
+        stat(state.docs.length, 'חומרים'),
+        stat(files.length, 'קבצים (' + (fmtSize(bytes) || '0KB') + ')'),
+        stat(state.docs.length - files.length, 'קישורים'),
+        stat(state.labels.length, 'תוויות'),
+        stat(state.users.length || '–', 'בעלות גישה'),
+      );
+      const L = state.links || {};
+      $('adminLinks').replaceChildren(
+        ...[[L.folder, 'התיקייה ב-Google Drive (הקבצים עצמם)'], [L.sheet, 'הגיליון (רשימת החומרים, תוויות וגישה)'], [window.CBT_CONFIG.SCRIPT_URL, 'פרויקט Apps Script (השרת)'],
+          ['https://github.com/avivitgolan11/cbt-materials', 'קוד האתר ב-GitHub']]
+          .filter((x) => x[0]).map(([href, t]) => el('li', null, el('a', { href, target: '_blank', rel: 'noopener' }, t))),
+      );
     }
   }
 
@@ -559,6 +764,12 @@
   });
   $('modeBtn').addEventListener('click', () => { state.matchAll = !state.matchAll; render(); });
   $('manageLabels').addEventListener('click', openManage);
+  $('adminBtn').addEventListener('click', () => showAdmin($('admin').hidden));
+  $('adminBack').addEventListener('click', () => showAdmin(false));
+  document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+  $('addUserForm').addEventListener('submit', addUser);
+  $('adminQ').addEventListener('input', renderAdmin);
+  $('adminManageLabels').addEventListener('click', openManage);
 
   $('emailForm').addEventListener('submit', sendCode);
   $('otpForm').addEventListener('submit', verifyCode);

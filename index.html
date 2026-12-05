@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=3">
+  <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
   <header class="top">
@@ -23,6 +23,10 @@
         </div>
       </div>
       <div class="top-actions" id="topActions" hidden>
+        <button class="btn ghost user-btn" id="adminBtn" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>ניהול</span>
+        </button>
         <button class="btn ghost user-btn" id="logoutBtn" type="button" title="יציאה">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 17l5-5-5-5M20 12H9M12 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6"/></svg>
           <span>יציאה</span>
@@ -57,6 +61,64 @@
           <button class="linkish" id="backToEmail" type="button">שינוי כתובת או שליחה מחדש</button>
         </form>
         <p id="loginMsg" class="form-msg" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <section id="admin" class="admin" hidden>
+      <div class="admin-head">
+        <h2>פאנל ניהול</h2>
+        <button type="button" class="btn ghost" id="adminBack">חזרה למאגר</button>
+      </div>
+      <div class="tabs" role="tablist" aria-label="אזורי ניהול">
+        <button type="button" role="tab" class="on" data-tab="access" aria-selected="true">גישה</button>
+        <button type="button" role="tab" data-tab="docs" aria-selected="false">חומרים</button>
+        <button type="button" role="tab" data-tab="labels" aria-selected="false">תוויות</button>
+        <button type="button" role="tab" data-tab="overview" aria-selected="false">כללי</button>
+      </div>
+
+      <div class="tab-panel" data-panel="access">
+        <form id="addUserForm" class="panel-card add-user" novalidate>
+          <h3>הוספת גישה</h3>
+          <div class="add-row">
+            <input id="uEmail" type="email" inputmode="email" dir="ltr" placeholder="name@gmail.com" autocomplete="off" aria-label="כתובת מייל">
+            <input id="uName" maxlength="60" placeholder="שם (רשות)" aria-label="שם">
+            <label class="check"><input type="checkbox" id="uAdmin"> מנהלת</label>
+            <button class="btn primary" id="addUserBtn" type="submit"><span class="spinner" aria-hidden="true"></span><span class="lbl">הוספה</span></button>
+          </div>
+          <p class="muted small">כדי לפתוח קבצים צריך חשבון Google עם אותה כתובת. מנהלת יכולה לנהל גישה, למחוק ולערוך כל חומר ולמחוק תוויות.</p>
+          <p id="userMsg" class="form-msg" role="alert" hidden></p>
+        </form>
+        <div class="panel-card">
+          <h3>מי יכולה להיכנס <span class="muted" id="userCount"></span></h3>
+          <ul class="rows" id="userList"></ul>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="docs" hidden>
+        <div class="panel-card">
+          <label class="search small-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="adminQ" type="search" placeholder="חיפוש חומר…" autocomplete="off">
+          </label>
+          <ul class="rows" id="docRows"></ul>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="labels" hidden>
+        <div class="panel-card">
+          <h3>תוויות</h3>
+          <p class="muted small">המספר ליד כל תווית הוא כמה חומרים מסומנים בה.</p>
+          <div class="chips" id="adminLabelChips"></div>
+          <div><button type="button" class="btn primary" id="adminManageLabels">הוספה ומחיקה של תוויות</button></div>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="overview" hidden>
+        <div class="stats" id="stats"></div>
+        <div class="panel-card">
+          <h3>קישורים</h3>
+          <ul class="links" id="adminLinks"></ul>
+        </div>
       </div>
     </section>
 
@@ -164,6 +226,17 @@
       </div>
       <div class="dlg-body">
         <p class="muted" id="lblIntro"></p>
+        <div id="lblFields" hidden>
+          <label class="field">
+            <span>כותרת</span>
+            <input id="eTitle" maxlength="150">
+          </label>
+          <label class="field">
+            <span>תיאור</span>
+            <textarea id="eDesc" rows="2" maxlength="2000"></textarea>
+          </label>
+          <span class="field-label">תוויות</span>
+        </div>
         <div class="chips pick" id="lblChips"></div>
         <div class="new-label">
           <input id="lblNew" maxlength="40" placeholder="תווית חדשה…" enterkeyhint="done">
@@ -180,7 +253,7 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script src="config.js?v=3"></script>
-  <script src="app.js?v=3"></script>
+  <script src="config.js?v=4"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
