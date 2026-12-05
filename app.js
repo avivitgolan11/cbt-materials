@@ -661,7 +661,7 @@
     $('userList').replaceChildren(...state.users.map((u) => el('li', null,
       el('div', { class: 'main' },
         el('strong', { dir: 'ltr', style: 'text-align:right' }, u.email),
-        el('span', { class: 'sub2' }, [u.name, u.owner ? 'בעלת המאגר' : null].filter(Boolean).join(' · ') || ' '),
+        el('span', { class: 'sub2' }, [u.owner ? 'בעלת המאגר' : u.name].filter(Boolean).join(' · ') || ' '),
       ),
       u.admin ? el('span', { class: 'badge' }, 'מנהלת') : null,
       u.owner ? null : el('div', { class: 'acts' },
