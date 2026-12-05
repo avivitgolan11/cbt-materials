@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>חומרי CBT – מאגר הכיתה</title>
+  <meta name="description" content="מאגר משותף של חומרי CBT: עיוותי חשיבה, ספרים, שירים, משחקים, מצגות ודיבור חיובי.">
+  <meta name="theme-color" content="#f6f3ee">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232c6e63'/%3E%3Cpath d='M9 17c0-4 3-7 7-7s7 3 7 7' stroke='%23fff' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='21' r='2.4' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>
+        <div>
+          <h1>חומרי CBT</h1>
+          <p class="sub">המאגר המשותף של הכיתה</p>
+        </div>
+      </div>
+      <button class="btn primary" id="openUpload" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-5 5m5-5 5 5M5 20h14"/></svg>
+        <span>העלאת חומר</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="controls" aria-label="חיפוש וסינון">
+      <label class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="q" type="search" placeholder="חיפוש לפי שם, תיאור, תווית או מי שהעלה…" autocomplete="off" enterkeyhint="search">
+      </label>
+      <div class="filters">
+        <div class="chips" id="filterChips" role="group" aria-label="סינון לפי תוויות"></div>
+        <div class="filter-meta">
+          <span id="count" aria-live="polite"></span>
+          <span class="mode" id="modeWrap" hidden>
+            מציג חומרים עם
+            <button type="button" id="modeBtn" class="linkish">כל התוויות שנבחרו</button>
+          </span>
+          <button type="button" id="clearFilters" class="linkish" hidden>ניקוי סינון</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="notice" class="notice" hidden></div>
+    <section id="list" class="grid" aria-live="polite"></section>
+    <div id="empty" class="empty" hidden></div>
+  </main>
+
+  <footer class="wrap foot">הקבצים נשמרים ב-Google Drive של מנהלת המאגר. להעלאה צריך את קוד הכיתה.</footer>
+
+  <dialog id="uploadDlg" aria-labelledby="dlgTitle">
+    <form id="uploadForm" novalidate>
+      <div class="dlg-head">
+        <h2 id="dlgTitle">העלאת חומר חדש</h2>
+        <button type="button" class="icon-btn" id="closeUpload" aria-label="סגירה">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="dlg-body">
+        <div class="row two">
+          <label class="field">
+            <span>קוד כיתה</span>
+            <input id="fCode" name="code" required autocomplete="off" autocapitalize="off" spellcheck="false" dir="ltr">
+          </label>
+          <label class="field">
+            <span>השם שלך <em>(רשות)</em></span>
+            <input id="fName" name="uploader" autocomplete="name" maxlength="60">
+          </label>
+        </div>
+
+        <div class="seg" role="tablist" aria-label="סוג החומר">
+          <button type="button" role="tab" class="on" data-src="file" aria-selected="true">קובץ</button>
+          <button type="button" role="tab" data-src="link" aria-selected="false">קישור</button>
+        </div>
+
+        <div id="srcFile" class="drop">
+          <input id="fFile" type="file">
+          <div class="drop-text">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-5 5m5-5 5 5M5 20h14"/></svg>
+            <strong id="fileLabel">בחירת קובץ</strong>
+            <small>PDF, מצגת, תמונה, שיר, וורד… עד 30MB</small>
+          </div>
+        </div>
+        <label id="srcLink" class="field" hidden>
+          <span>קישור (יוטיוב, אתר, Google Drive…)</span>
+          <input id="fLink" type="url" inputmode="url" dir="ltr" placeholder="https://">
+        </label>
+
+        <label class="field">
+          <span>כותרת</span>
+          <input id="fTitle" maxlength="150" placeholder="למשל: כרטיסיות עיוותי חשיבה לילדים">
+        </label>
+        <label class="field">
+          <span>תיאור <em>(רשות)</em></span>
+          <textarea id="fDesc" rows="2" maxlength="2000" placeholder="למי זה מתאים, איך משתמשים…"></textarea>
+        </label>
+
+        <fieldset class="field">
+          <legend>תוויות <em>(אפשר לבחור כמה)</em></legend>
+          <div class="chips pick" id="pickChips"></div>
+          <div class="new-label">
+            <input id="fNewLabel" maxlength="40" placeholder="תווית חדשה…" enterkeyhint="done">
+            <button type="button" class="btn ghost" id="addLabel">הוספה</button>
+          </div>
+        </fieldset>
+
+        <p id="formMsg" class="form-msg" role="alert" hidden></p>
+      </div>
+
+      <div class="dlg-foot">
+        <button type="button" class="btn ghost" id="cancelUpload">ביטול</button>
+        <button type="submit" class="btn primary" id="submitBtn">
+          <span class="spinner" aria-hidden="true"></span>
+          <span class="lbl">העלאה</span>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
