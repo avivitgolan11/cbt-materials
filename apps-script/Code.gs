@@ -735,7 +735,7 @@ const LABEL_THRESHOLD = 0.18;    // מתחת לציון הזה תווית לא �
 
 const LABEL_SEEDS = {
   'עיוותי חשיבה': ['עיוות', 'עיוותי', 'עיוותים', 'מחשבה', 'מחשבות', 'חשיבה', 'הכללה', 'קטסטרופה', 'קטסטרופלית', 'שחור', 'לבן', 'קריאת', 'ניבוי', 'תיוג', 'הגדלה', 'הקטנה', 'אשמה', 'חייב', 'צריך', 'מסננת', 'אוטומטיות'],
-  'ספרים מומלצים': ['ספר', 'ספרים', 'סיפור', 'מאת', 'איורים', 'איירה', 'אייר', 'הוצאה', 'כתבה', 'כתב', 'מומלץ', 'מומלצים', 'קריאה', 'ילדים'],
+  'ספרים מומלצים': ['ספר', 'ספרים', 'סיפור', 'מאת', 'איורים', 'איירה', 'אייר', 'הוצאה', 'הוצאת', 'כתבה', 'כתב', 'מומלץ', 'מומלצים', 'קריאה', 'סטימצקי', 'צומת', 'כנרת', 'זמורה', 'מודן', 'כתר', 'עובד', 'ידיעות', 'אחוזת', 'תרגום', 'תרגמה'],
   'שירים': ['שיר', 'שירים', 'מילים', 'לחן', 'פזמון', 'זמר', 'שירה', 'בית'],
   'משחקים': ['משחק', 'משחקים', 'קלפים', 'קלף', 'כרטיסיות', 'כרטיסייה', 'לוח', 'קובייה', 'שחקן', 'שחקנים', 'תור', 'נקודות', 'מנצח', 'בינגו', 'חידון', 'זוגות'],
   'מצגות': ['מצגת', 'שקופית', 'שקופיות'],
@@ -847,11 +847,13 @@ function htmlParagraphs_(html) {
 function guessTitle_(paragraphs, fileName) {
   let best = null;
   paragraphs.slice(0, 15).forEach(function (p, i) {
-    const t = p.text.replace(/^[\s\-–•*:.,]+|[\s\-–•*:,]+$/g, '');
+    const t = p.text.replace(/[\u0591-\u05c7]/g, '').replace(/^[\s\-–•*:.,]+|[\s\-–•*:,]+$/g, '');
     const words = t.split(/\s+/).length;
     const heb = (t.match(/[א-ת]/g) || []).length;
     if (heb < 2 || t.length > 70 || words > 10) return;
-    const score = (p.size || 11) * 2 - i + (words >= 2 ? 3 : 0);
+    // שורות עם מספרים, כתובות אתרים או שם של חנות/הוצאה הן כנראה לא הכותרת
+    const noise = /\d|www|http|\.com|סטימצקי|צומת ספרים|הוצאת|מאת|איורים/.test(t) ? 8 : 0;
+    const score = (p.size || 11) * 2 - i + (words >= 2 ? 3 : 0) - noise;
     if (!best || score > best.score) best = { text: t, score: score };
   });
   if (best) return clean_(best.text, 80);
@@ -917,10 +919,14 @@ function guessLabels_(store, text, fileName, skipRow) {
     // מילות מפתח
     const seeds = uniq_(words_((LABEL_SEEDS[label] || []).join(' ')));
     const hits = seeds.filter(function (w) { return mine[w]; }).length;
-    score += Math.min(0.45, hits * 0.15);
+    score += Math.min(0.45, hits * 0.2);
     // שם התווית מופיע בטקסט
     const lw = words_(label);
-    if (lw.length && lw.every(function (w) { return mine[w]; })) score += 0.5;
+    if (lw.length) {
+      const got = lw.filter(function (w) { return mine[w]; }).length;
+      if (got === lw.length) score += 0.5;
+      else if (got) score += 0.3; // חלק משם התווית, למשל «אפרת» בתווית «מודל אפרת»
+    }
     if (label === 'מצגות' && /\.(pptx?|odp|key)$/i.test(fileName)) score += 1;
     return { label: label, score: score };
   }).sort(function (a, b) { return b.score - a.score; });
