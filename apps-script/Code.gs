@@ -726,7 +726,7 @@ function saveThumb_(id, thumb) {
 }
 
 /* ---------- שם ותוויות אוטומטיים (חינם, בלי מפתח) ---------- */
-// 1. Google Drive מזהה את הטקסט בעמוד הראשון של הקובץ (OCR, גם בעברית).
+// 1. Google Drive מזהה את הטקסט בעמוד הראשון של הקובץ (OCR, גם בעברית – קוד השפה של Google לעברית הוא iw).
 // 2. השם: השורה הבולטת ביותר (הגופן הגדול ביותר בראש העמוד).
 // 3. התוויות: מילות מפתח לכל תווית + שם התווית בטקסט + לימוד מהחומרים שכבר תויגו במאגר.
 
@@ -808,7 +808,7 @@ function readFileText_(fileId) {
     '\r\nContent-Type: ' + (image.getContentType() || 'image/png') + '\r\n\r\n').getBytes()
     .concat(image.getBytes())
     .concat(Utilities.newBlob('\r\n--' + boundary + '--').getBytes());
-  const created = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=he&fields=id', {
+  const created = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=iw&fields=id', {
     method: 'post', headers: auth, contentType: 'multipart/related; boundary=' + boundary, payload: payload, muteHttpExceptions: true,
   });
   if (created.getResponseCode() !== 200) return { text: '', paragraphs: [] };
