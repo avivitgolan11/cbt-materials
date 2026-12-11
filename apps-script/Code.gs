@@ -12,7 +12,9 @@ const DEFAULT_LABELS = ['עיוותי חשיבה', 'ספרים מומלצים', 
 const DOCS_SHEET = 'מסמכים';
 const LABELS_SHEET = 'תוויות';
 const ACCESS_SHEET = 'גישה';
-const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה'];
+const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה', 'תמונה מקדימה', 'ניסיונות תמונה'];
+const MAX_THUMB_CHARS = 45000; // תא בגיליון מוגבל ל-50,000 תווים
+const THUMBS_PER_REQUEST = 3;
 const ACCESS_HEADERS = ['מייל', 'שם (רשות)', 'הערות', 'מנהלת? (כן)'];
 const MAX_BYTES = 30 * 1024 * 1024; // 30MB לקובץ
 const MAX_LABELS = 12;
@@ -235,6 +237,7 @@ function syncAccess_(allowed) {
 function listAll_(me, admin) {
   const store = getStore_();
   const values = store.docs.getDataRange().getValues();
+  fillThumbs_(store, values);
   const docs = [];
   for (let i = 1; i < values.length; i++) {
     const r = values[i];
@@ -251,6 +254,7 @@ function listAll_(me, admin) {
       size: Number(r[8]) || 0,
       url: String(r[9] || ''),
       canDelete: !!admin || (!!me && normEmail_(r[11]) === me),
+      thumb: String(r[12] || ''),
     });
   }
   docs.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
@@ -280,6 +284,8 @@ function upload_(req, email) {
   if (!labels.length) return { ok: false, error: 'יש לבחור לפחות תווית אחת' };
 
   let kind, fileName = '', size = 0, url, fileId = '';
+  // תמונה מקדימה שהאתר יצר (לתמונות), אחרת ננסה את זו של Google Drive
+  let thumb = validThumb_(req.thumb) ? String(req.thumb) : '';
   const store = getStore_();
 
   if (req.file && req.file.data) {
@@ -294,6 +300,7 @@ function upload_(req, email) {
     fileId = file.getId();
     url = file.getUrl();
     kind = 'file';
+    if (!thumb) thumb = driveThumb_(file);
   } else if (req.link) {
     url = String(req.link).trim();
     if (!/^https?:\/\/\S+$/i.test(url) || url.length > 1000) return { ok: false, error: 'הקישור לא תקין' };
@@ -309,7 +316,7 @@ function upload_(req, email) {
   try {
     store.docs.appendRow([
       doc.id, doc.date, safe_(doc.title), safe_(description), safe_(labels.join(', ')),
-      safe_(uploader), kind, safe_(fileName), size, url, fileId, email,
+      safe_(uploader), kind, safe_(fileName), size, url, fileId, email, thumb, thumb ? '' : '0|' + Date.now(),
     ]);
     const existing = store.labels.getRange(1, 1, Math.max(store.labels.getLastRow(), 1), 1).getValues()
       .map(function (r) { return String(r[0]).trim(); });
@@ -324,7 +331,7 @@ function upload_(req, email) {
     ok: true,
     doc: {
       id: doc.id, date: doc.date.toISOString(), title: doc.title, description: description,
-      labels: labels, uploader: uploader, kind: kind, fileName: fileName, size: size, url: url, canDelete: true,
+      labels: labels, uploader: uploader, kind: kind, fileName: fileName, size: size, url: url, canDelete: true, thumb: thumb,
     },
   };
 }
@@ -375,6 +382,12 @@ function getStore_() {
     access: ss.getSheetByName(ACCESS_SHEET),
   };
   if (!STORE_.access || props.getProperty('PRIVATE_V2') !== 'yes') migratePrivate_(STORE_, props);
+  if (props.getProperty('THUMB_V4') !== 'yes') {
+    STORE_.docs.getRange(1, 13, 1, 2).setValues([[HEADERS[12], HEADERS[13]]]).setFontWeight('bold');
+    STORE_.docs.setColumnWidth(13, 120);
+    STORE_.docs.getRange('M:M').setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
+    props.setProperty('THUMB_V4', 'yes');
+  }
   return STORE_;
 }
 
@@ -645,4 +658,48 @@ function deleteDoc_(id, email, admin) {
     lock.releaseLock();
   }
   return { ok: true };
+}
+
+/* ---------- תמונות מקדימות ---------- */
+
+function validThumb_(v) {
+  v = String(v || '');
+  return v.length <= MAX_THUMB_CHARS && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(v);
+}
+
+/** התמונה המקדימה ש-Google Drive יוצר לקובץ (PDF, מצגות, וורד, תמונות, וידאו), כ-data URL. ריק אם עוד אין. */
+function driveThumb_(file) {
+  try {
+    const blob = file.getThumbnail();
+    if (!blob) return '';
+    const url = 'data:' + (blob.getContentType() || 'image/png') + ';base64,' + Utilities.base64Encode(blob.getBytes());
+    return validThumb_(url) ? url : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Drive יוצר תמונה מקדימה כמה שניות-דקות אחרי ההעלאה, לכן משלימים בהדרגה:
+ * בכל טעינה של הרשימה מנסים עד כמה קבצים שחסרה להם תמונה, עם הפסקה גדלה בין ניסיונות, עד 8 ניסיונות.
+ */
+function fillThumbs_(store, values) {
+  if (values.length < 2 || values[0].length < 14) return;
+  const now = Date.now();
+  let tries = 0;
+  for (let i = values.length - 1; i >= 1 && tries < THUMBS_PER_REQUEST; i--) {
+    const r = values[i];
+    const fileId = String(r[10] || '');
+    if (!fileId || r[12]) continue;
+    const parts = String(r[13] || '0|0').split('|');
+    const count = Number(parts[0]) || 0;
+    const last = Number(parts[1]) || 0;
+    if (count >= 8 || now - last < Math.min(60, 1 + count * count) * 60000 / 2) continue;
+    tries++;
+    let thumb = '';
+    try { thumb = driveThumb_(DriveApp.getFileById(fileId)); } catch (_) {}
+    r[12] = thumb;
+    r[13] = thumb ? '' : (count + 1) + '|' + now;
+    store.docs.getRange(i + 1, 13, 1, 2).setValues([[thumb, r[13]]]);
+  }
 }

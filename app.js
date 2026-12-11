@@ -11,7 +11,7 @@
   const $ = (id) => document.getElementById(id);
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
+    set(k, v) { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } },
     del(k) { try { localStorage.removeItem(k); } catch (_) {} },
   };
   const state = {
@@ -255,7 +255,12 @@
   }
 
   function saveCache() {
-    store.set(CACHE_KEY, JSON.stringify({ docs: state.docs.map(({ _hay, ...d }) => d), labels: state.labels, isAdmin: state.isAdmin, links: state.links }));
+    const pack = (withThumbs) => JSON.stringify({
+      docs: state.docs.map(({ _hay, ...d }) => (withThumbs ? d : Object.assign(d, { thumb: '' }))),
+      labels: state.labels, isAdmin: state.isAdmin, links: state.links,
+    });
+    // התמונות המקדימות נשמרות בדפדפן רק אם יש מקום; אחרת הן נטענות מהשרת
+    if (!store.set(CACHE_KEY, pack(true))) store.set(CACHE_KEY, pack(false));
   }
 
   async function deleteDoc(d, btn) {
@@ -337,10 +342,35 @@
     render();
   }
 
+  // תמונה מקדימה: מהשרת (נוצרה מהקובץ), תמונת הסרטון ביוטיוב, או ריבוע עם סוג הקובץ
+  function youtubeId(url) {
+    const m = String(url).match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/))([\w-]{11})/i);
+    return m ? m[1] : '';
+  }
+
+  function thumbSrc(d) {
+    if (d.thumb) return d.thumb;
+    const yt = d.kind === 'link' && youtubeId(d.url);
+    return yt ? 'https://img.youtube.com/vi/' + yt + '/hqdefault.jpg' : '';
+  }
+
+  function thumbBox(d) {
+    const src = thumbSrc(d);
+    const box = el('a', { class: 'thumb', href: d.url, target: '_blank', rel: 'noopener', tabindex: '-1', 'aria-hidden': 'true' });
+    const fallback = () => { box.classList.add('none'); box.replaceChildren(el('span', { class: 'thumb-type' }, typeBadge(d))); };
+    if (src) {
+      const img = el('img', { src, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+      img.onerror = fallback;
+      box.append(img);
+    } else fallback();
+    return box;
+  }
+
   function card(d) {
     const metaBits = [d.uploader && ('הועלה ע"י ' + d.uploader), fmtDate(d.date), fmtSize(d.size)].filter(Boolean);
     const openTxt = d.kind === 'link' ? 'מעבר לקישור' : 'פתיחת הקובץ';
     return el('article', { class: 'card' },
+      thumbBox(d),
       el('div', { class: 'card-head' },
         el('div', { class: 'ftype' }, typeBadge(d)),
         el('div', { style: 'min-width:0' },
@@ -489,6 +519,37 @@
     renderPick();
   }
 
+  // לתמונות: מקטינים בדפדפן לתמונה מקדימה קטנה (JPEG); לשאר הקבצים Google Drive יוצר אותה
+  function imageThumb(file) {
+    if (!/^image\/(jpeg|png|webp|gif|bmp)$/i.test(file.type || '')) return Promise.resolve('');
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        let out = '';
+        try {
+          for (const max of [480, 360, 240]) {
+            const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.round(img.naturalWidth * k));
+            c.height = Math.max(1, Math.round(img.naturalHeight * k));
+            const g = c.getContext('2d');
+            g.fillStyle = '#fff';
+            g.fillRect(0, 0, c.width, c.height);
+            g.drawImage(img, 0, 0, c.width, c.height);
+            out = c.toDataURL('image/jpeg', 0.72);
+            if (out.length <= 44000) break;
+            out = '';
+          }
+        } catch (_) { out = ''; }
+        URL.revokeObjectURL(url);
+        resolve(out);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(''); };
+      img.src = url;
+    });
+  }
+
   function readBase64(file) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
@@ -496,6 +557,22 @@
       r.onerror = () => reject(new Error('לא הצלחנו לקרוא את הקובץ'));
       r.readAsDataURL(file);
     });
+  }
+
+  // Google Drive מכין תמונה מקדימה ל-PDF ולמצגות כמה שניות אחרי ההעלאה: מרעננים בשקט עוד מעט
+  let thumbTimer;
+  function waitForThumbs(round = 0) {
+    clearTimeout(thumbTimer);
+    if (round > 2 || !state.docs.some((d) => d.kind === 'file' && !d.thumb && Date.now() - new Date(d.date) < 15 * 60000)) return;
+    thumbTimer = setTimeout(async () => {
+      try {
+        const data = await api('list');
+        if (document.querySelector('dialog[open]')) return; // לא מרעננים באמצע עריכה
+        applyData(data);
+        saveCache();
+        waitForThumbs(round + 1);
+      } catch (_) { /* ננסה בטעינה הבאה */ }
+    }, [35, 70, 160][round] * 1000);
   }
 
   function addedDoc(d) {
@@ -546,6 +623,7 @@
           const data = await api('upload', Object.assign({
             title: x.title.trim(),
             file: { name: x.file.name, type: x.file.type || 'application/octet-stream', data: await readBase64(x.file) },
+            thumb: await imageThumb(x.file),
           }, common));
           addedDoc(data.doc);
           x.status = 'ok';
@@ -559,6 +637,7 @@
         render();
       }
       saveCache();
+      if (ok) waitForThumbs();
       const failed = files.filter((x) => x.status === 'err').length;
       if (!failed) {
         resetForm();
