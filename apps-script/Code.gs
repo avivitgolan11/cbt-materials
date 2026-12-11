@@ -12,7 +12,7 @@ const DEFAULT_LABELS = ['עיוותי חשיבה', 'ספרים מומלצים', 
 const DOCS_SHEET = 'מסמכים';
 const LABELS_SHEET = 'תוויות';
 const ACCESS_SHEET = 'גישה';
-const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה', 'תמונה מקדימה', 'ניסיונות תמונה', 'ממתין לשם אוטומטי'];
+const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה', 'תמונה מקדימה', 'ניסיונות תמונה', 'ממתין לשם אוטומטי', 'טקסט מהקובץ'];
 const MAX_THUMB_CHARS = 45000; // תא בגיליון מוגבל ל-50,000 תווים
 const MAX_THUMB_TRIES = 6; // אחרי כמה ניסיונות בלי תמונה מ-Drive מפסיקים לבקש
 const ACCESS_HEADERS = ['מייל', 'שם (רשות)', 'הערות', 'מנהלת? (כן)'];
@@ -48,7 +48,7 @@ function doPost(e) {
     const admin = isAdmin_(email);
 
     if (req.action === 'list') {
-      const out = Object.assign({ ok: true, me: email, isAdmin: admin, aiEnabled: !!aiKey_() }, listAll_(email, admin));
+      const out = Object.assign({ ok: true, me: email, isAdmin: admin, aiEnabled: true }, listAll_(email, admin));
       if (admin) {
         const store = getStore_();
         out.links = { folder: store.folder.getUrl(), sheet: store.ss.getUrl() };
@@ -285,8 +285,8 @@ function upload_(req, email) {
     .filter(function (l, i, arr) { return arr.indexOf(l) === i; })
     .slice(0, MAX_LABELS);
 
-  // עם שם ותוויות אוטומטיים (Claude) אפשר להעלות קובץ גם בלי לבחור תווית
-  const auto = !!req.auto && !!(req.file && req.file.data) && !!aiKey_();
+  // עם שם ותוויות אוטומטיים (זיהוי טקסט של Drive) אפשר להעלות קובץ גם בלי לבחור תווית
+  const auto = !!req.auto && !!(req.file && req.file.data);
   const autoMode = auto ? (req.autoTitle ? 'TL' : 'L') : '';
   if (!labels.length && !auto) return { ok: false, error: 'יש לבחור לפחות תווית אחת' };
 
@@ -398,6 +398,11 @@ function getStore_() {
   if (props.getProperty('AUTO_V5') !== 'yes') {
     STORE_.docs.getRange(1, 15).setValue(HEADERS[14]).setFontWeight('bold');
     props.setProperty('AUTO_V5', 'yes');
+  }
+  if (props.getProperty('AUTO_V6') !== 'yes') {
+    STORE_.docs.getRange(1, 16).setValue(HEADERS[15]).setFontWeight('bold');
+    STORE_.docs.getRange('P:P').setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
+    props.setProperty('AUTO_V6', 'yes');
   }
   return STORE_;
 }
@@ -720,48 +725,48 @@ function saveThumb_(id, thumb) {
   return { ok: true };
 }
 
-/* ---------- שם ותוויות אוטומטיים (Claude) ---------- */
-// מפעילים כך: Apps Script ← הגדרות הפרויקט ← מאפייני סקריפט ← ANTHROPIC_API_KEY = המפתח מ-console.anthropic.com
-// Claude מקבל את התמונה המקדימה של הקובץ (העמוד הראשון / התמונה עצמה) ואת רשימת התוויות, ומחזיר כותרת ותוויות.
+/* ---------- שם ותוויות אוטומטיים (חינם, בלי מפתח) ---------- */
+// 1. Google Drive מזהה את הטקסט בעמוד הראשון של הקובץ (OCR, גם בעברית).
+// 2. השם: השורה הבולטת ביותר (הגופן הגדול ביותר בראש העמוד).
+// 3. התוויות: מילות מפתח לכל תווית + שם התווית בטקסט + לימוד מהחומרים שכבר תויגו במאגר.
 
-const AI_MODEL = 'claude-opus-5-5';
+const OCR_MAX_CHARS = 3000;      // כמה טקסט שומרים לכל קובץ (עמודה P) – לצורך הלימוד
+const LABEL_THRESHOLD = 0.18;    // מתחת לציון הזה תווית לא נבחרת
 
-function aiKey_() {
-  return PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY') || '';
-}
-
-function labelList_(store) {
-  const seen = {};
-  return store.labels.getRange(1, 1, Math.max(store.labels.getLastRow(), 1), 1).getValues()
-    .map(function (r) { return String(r[0] || '').trim(); })
-    .filter(function (l) { if (!l || seen[l]) return false; seen[l] = true; return true; });
-}
+const LABEL_SEEDS = {
+  'עיוותי חשיבה': ['עיוות', 'עיוותי', 'עיוותים', 'מחשבה', 'מחשבות', 'חשיבה', 'הכללה', 'קטסטרופה', 'קטסטרופלית', 'שחור', 'לבן', 'קריאת', 'ניבוי', 'תיוג', 'הגדלה', 'הקטנה', 'אשמה', 'חייב', 'צריך', 'מסננת', 'אוטומטיות'],
+  'ספרים מומלצים': ['ספר', 'ספרים', 'סיפור', 'מאת', 'איורים', 'איירה', 'אייר', 'הוצאה', 'כתבה', 'כתב', 'מומלץ', 'מומלצים', 'קריאה', 'ילדים'],
+  'שירים': ['שיר', 'שירים', 'מילים', 'לחן', 'פזמון', 'זמר', 'שירה', 'בית'],
+  'משחקים': ['משחק', 'משחקים', 'קלפים', 'קלף', 'כרטיסיות', 'כרטיסייה', 'לוח', 'קובייה', 'שחקן', 'שחקנים', 'תור', 'נקודות', 'מנצח', 'בינגו', 'חידון', 'זוגות'],
+  'מצגות': ['מצגת', 'שקופית', 'שקופיות'],
+  'דיבור חיובי': ['חיובי', 'חיובית', 'חיוביות', 'מסוגל', 'מסוגלת', 'יכול', 'יכולה', 'חוזקות', 'חוזק', 'ביטחון', 'הערכה', 'עצמית', 'עידוד', 'מעודד', 'אמירות', 'מצליח', 'מצליחה', 'גאה', 'גאווה'],
+};
 
 /** save=true: שומר בגיליון (אחרי העלאה). save=false: רק מחזיר הצעה (לחלון העריכה). */
 function autoTag_(id, save) {
-  const key = aiKey_();
-  if (!key) return { ok: false, error: 'השם האוטומטי עוד לא הופעל: חסר מפתח של Claude בהגדרות הסקריפט.' };
   const store = getStore_();
   let row = findDocRow_(store, id);
   if (!row) return { ok: false, error: 'החומר לא נמצא' };
-  const r = store.docs.getRange(row, 1, 1, 15).getValues()[0];
+  const r = store.docs.getRange(row, 1, 1, 16).getValues()[0];
+  if (!r[10]) return { ok: false, error: 'אפשר לתת שם אוטומטי רק לקבצים' };
 
-  let img = '';
-  if (r[10]) { try { img = driveThumb_(DriveApp.getFileById(String(r[10])), true); } catch (_) {} }
-  if (!img || img.length > 6500000) img = String(r[12] || '');
-  if (!img) return { ok: true, pending: true }; // Google Drive עוד מכין את התמונה המקדימה
-
-  const labels = labelList_(store);
-  const s = askClaude_(key, img, String(r[7] || r[2] || ''), labels);
-  if (!s.ok) return s;
-  if (s.retry) return { ok: true, retry: true }; // Claude עמוס – האתר ינסה שוב
-  if (!save) return { ok: true, title: s.title, labels: s.labels };
+  const read = readFileText_(String(r[10]));
+  if (read.pending) return { ok: true, pending: true }; // Google Drive עוד מכין את הקובץ
+  const text = read.text || '';
+  const fileName = String(r[7] || '');
+  const s = {
+    title: guessTitle_(read.paragraphs || [], fileName),
+    labels: guessLabels_(store, text + ' ' + baseName_(fileName), fileName, row),
+  };
 
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    row = findDocRow_(store, id); // ייתכן שהשורה זזה בזמן שחיכינו ל-Claude
+    row = findDocRow_(store, id); // ייתכן שהשורה זזה בזמן הקריאה
     if (!row) return { ok: false, error: 'החומר לא נמצא' };
+    store.docs.getRange(row, 16).setValue(safe_(text.slice(0, OCR_MAX_CHARS))); // לימוד
+    if (!save) return { ok: true, title: s.title, labels: s.labels, found: !!text };
+
     const cur = store.docs.getRange(row, 1, 1, 15).getValues()[0];
     const mode = String(cur[14] || '');
     const title = mode.indexOf('T') >= 0 && s.title ? s.title : String(cur[2] || '');
@@ -776,83 +781,175 @@ function autoTag_(id, save) {
   }
 }
 
-function askClaude_(key, dataUrl, fileName, labels) {
-  const m = String(dataUrl).match(/^data:(image\/(?:jpeg|png|gif|webp));base64,(.+)$/);
-  if (!m) return { ok: false, error: 'אין תמונה מקדימה מתאימה לקובץ הזה' };
+function baseName_(n) { return String(n || '').replace(/\.[^.]+$/, ''); }
 
-  const prompt = [
-    'This image is a preview (the first page, or the picture itself) of a file uploaded to a private library of CBT',
-    '(cognitive behavioral therapy) materials used by Israeli educators and therapists, mostly with children.',
-    'Original file name: "' + fileName + '" (often meaningless, like "222" or "WhatsApp Image ...").',
-    '',
-    'Return:',
-    '- title: a short, clear Hebrew title (2-7 words) saying what this material is. If a title is printed on it, use it.',
-    '  For a book cover, use the book\'s name. Do not include the file name, dates or file type.',
-    '- labels: 1-3 labels that fit, copied exactly from this list: ' + JSON.stringify(labels) + '.',
-    '  Only if none of them fits, you may add one new short Hebrew label (1-3 words).',
-  ].join('\n');
+/**
+ * הטקסט של העמוד הראשון: לוקחים את התצוגה המקדימה של Drive בגודל גדול, ו-Drive ממיר אותה
+ * למסמך Google עם זיהוי טקסט (OCR). מסמך הביניים נמחק מיד.
+ */
+function readFileText_(fileId) {
+  const token = ScriptApp.getOAuthToken();
+  const auth = { Authorization: 'Bearer ' + token };
+  const api = 'https://www.googleapis.com/drive/v3/files/';
 
-  const body = {
-    model: AI_MODEL,
-    max_tokens: 4000,
-    output_config: {
-      effort: 'low',
-      format: {
-        type: 'json_schema',
-        schema: {
-          type: 'object',
-          properties: { title: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } } },
-          required: ['title', 'labels'],
-          additionalProperties: false,
-        },
-      },
-    },
-    fallbacks: 'default',
-    messages: [{
-      role: 'user',
-      content: [
-        { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } },
-        { type: 'text', text: prompt },
-      ],
-    }],
-  };
-
-  let res;
-  try {
-    res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
-      method: 'post',
-      contentType: 'application/json',
-      headers: {
-        'x-api-key': key,
-        'anthropic-version': '2026-10-21',
-        'anthropic-beta': 'server-side-fallback-2026-07-01',
-      },
-      payload: JSON.stringify(body),
-      muteHttpExceptions: true,
-    });
-  } catch (err) {
-    return { ok: false, error: 'לא הצלחנו להגיע ל-Claude: ' + err.message };
+  const meta = JSON.parse(UrlFetchApp.fetch(api + fileId + '?fields=thumbnailLink,mimeType', { headers: auth }).getContentText());
+  let image;
+  if (meta.thumbnailLink) {
+    const res = UrlFetchApp.fetch(meta.thumbnailLink.replace(/=s\d+$/, '=s1600'), { headers: auth, muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) image = res.getBlob();
   }
+  if (!image && /^image\//.test(meta.mimeType)) image = DriveApp.getFileById(fileId).getBlob();
+  if (!image) return { pending: true };
 
-  const code = res.getResponseCode();
-  let j = {};
-  try { j = JSON.parse(res.getContentText()); } catch (_) {}
-  if (code === 401) return { ok: false, error: 'המפתח של Claude לא תקין. כדאי לבדוק את ANTHROPIC_API_KEY בהגדרות הסקריפט.' };
-  if (code === 402 || (j.error && /credit|billing/i.test(j.error.message || ''))) return { ok: false, error: 'נגמרה היתרה בחשבון של Claude (console.anthropic.com).' };
-  if (code === 429 || code >= 500) return { ok: true, retry: true };
-  if (code !== 200) return { ok: false, error: 'Claude החזיר שגיאה (' + code + '): ' + ((j.error && j.error.message) || '') };
-  if (j.stop_reason === 'refusal') return { ok: false, error: 'Claude לא הצליח לתת שם לקובץ הזה.' };
+  const boundary = 'cbt' + Date.now();
+  const metaPart = JSON.stringify({ name: 'cbt-ocr-temp', mimeType: 'application/vnd.google-apps.document' });
+  const payload = Utilities.newBlob(
+    '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + metaPart + '\r\n--' + boundary +
+    '\r\nContent-Type: ' + (image.getContentType() || 'image/png') + '\r\n\r\n').getBytes()
+    .concat(image.getBytes())
+    .concat(Utilities.newBlob('\r\n--' + boundary + '--').getBytes());
+  const created = UrlFetchApp.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=he&fields=id', {
+    method: 'post', headers: auth, contentType: 'multipart/related; boundary=' + boundary, payload: payload, muteHttpExceptions: true,
+  });
+  if (created.getResponseCode() !== 200) return { text: '', paragraphs: [] };
+  const docId = JSON.parse(created.getContentText()).id;
+  try {
+    const html = UrlFetchApp.fetch(api + docId + '/export?mimeType=text/html', { headers: auth }).getContentText();
+    const paragraphs = htmlParagraphs_(html);
+    return { text: paragraphs.map(function (p) { return p.text; }).join('\n'), paragraphs: paragraphs };
+  } finally {
+    try { UrlFetchApp.fetch(api + docId, { method: 'delete', headers: auth, muteHttpExceptions: true }); } catch (_) {}
+  }
+}
 
-  const textBlock = (j.content || []).filter(function (b) { return b.type === 'text'; }).pop();
-  let out;
-  try { out = JSON.parse(textBlock.text); } catch (_) { return { ok: false, error: 'התשובה של Claude לא הייתה בפורמט הנכון.' }; }
+/** פסקאות מתוך ה-HTML של מסמך Google, עם גודל הגופן של כל אחת */
+function htmlParagraphs_(html) {
+  const sizes = {};
+  const css = (html.match(/<style[^>]*>([\s\S]*?)<\/style>/i) || [])[1] || '';
+  css.replace(/\.(c\d+)\{([^}]*)\}/g, function (_, cls, body) {
+    const m = body.match(/font-size:\s*([\d.]+)pt/);
+    if (m) sizes[cls] = Number(m[1]);
+  });
+  const out = [];
+  (html.match(/<(p|h[1-6])\b[^>]*>[\s\S]*?<\/\1>/gi) || []).forEach(function (p) {
+    let size = 0;
+    (p.match(/class="([^"]+)"/g) || []).forEach(function (c) {
+      c.replace(/class="|"/g, '').split(/\s+/).forEach(function (k) { if (sizes[k] > size) size = sizes[k]; });
+    });
+    if (/^<h1/i.test(p)) size = Math.max(size, 20);
+    const text = p.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+    if (text) out.push({ text: text, size: size });
+  });
+  return out;
+}
 
-  const title = clean_(out.title, 80);
-  let fresh = 0;
-  const picked = cleanLabels_(out.labels).filter(function (l) {
-    if (labels.indexOf(l) >= 0) return true;
-    if (fresh < 1 && l.length <= 30) { fresh++; return true; }
-    return false;
-  }).slice(0, 3);
-  return { ok: true, title: title, labels: picked };
+/** הכותרת: שורה קצרה, בעברית, בגופן הגדול ביותר מבין השורות הראשונות. אחרת שם הקובץ אם הוא בעל משמעות. */
+function guessTitle_(paragraphs, fileName) {
+  let best = null;
+  paragraphs.slice(0, 15).forEach(function (p, i) {
+    const t = p.text.replace(/^[\s\-–•*:.,]+|[\s\-–•*:,]+$/g, '');
+    const words = t.split(/\s+/).length;
+    const heb = (t.match(/[א-ת]/g) || []).length;
+    if (heb < 2 || t.length > 70 || words > 10) return;
+    const score = (p.size || 11) * 2 - i + (words >= 2 ? 3 : 0);
+    if (!best || score > best.score) best = { text: t, score: score };
+  });
+  if (best) return clean_(best.text, 80);
+  const base = baseName_(fileName).replace(/[_]+/g, ' ').trim();
+  const meaningless = /^(whatsapp|img|image|scan|dsc|screenshot|צילום מסך|document|מסמך)\b/i.test(base) || !/[א-תa-z]{2}/i.test(base);
+  return meaningless ? '' : clean_(base, 80);
+}
+
+/** מילים מנורמלות: בלי ניקוד, בלי אות שימוש בהתחלה (ו/ה/ב/ל/מ/ש/כ) במילים ארוכות */
+function words_(text) {
+  return String(text || '').toLowerCase()
+    .replace(/[֑-ׇ]/g, '').replace(/["'׳״]/g, '')
+    .split(/[^א-תa-z0-9]+/)
+    .filter(function (w) { return w.length >= 2; })
+    .map(function (w) { return w.length >= 4 && /^[והבלמשכ]/.test(w) ? w.slice(1) : w; });
+}
+
+/**
+ * ציון לכל תווית:
+ * - דמיון לחומרים שכבר יש להם התווית הזו (TF-IDF) – כך המערכת לומדת מהתיוג שלך;
+ * - מילות מפתח קבועות; שם התווית עצמה בטקסט; מצגת לפי סוג הקובץ.
+ */
+function guessLabels_(store, text, fileName, skipRow) {
+  const labels = labelList_(store);
+  const docWords = words_(text);
+  if (!docWords.length && !/\.(pptx?|odp|key)$/i.test(fileName)) return [];
+
+  const values = store.docs.getDataRange().getValues();
+  const docs = [];
+  for (let i = 1; i < values.length; i++) {
+    if (i + 1 === skipRow) continue;
+    const r = values[i];
+    const ls = String(r[4] || '').split(',').map(function (s) { return s.trim(); }).filter(String);
+    if (!ls.length) continue;
+    docs.push({ labels: ls, words: words_([r[2], r[3], r[15] || ''].join(' ')) });
+  }
+  const df = {};
+  docs.forEach(function (d) { uniq_(d.words).forEach(function (w) { df[w] = (df[w] || 0) + 1; }); });
+  const N = docs.length + 1;
+  const vec = function (ws) {
+    const tf = {};
+    ws.forEach(function (w) { tf[w] = (tf[w] || 0) + 1; });
+    let norm = 0;
+    Object.keys(tf).forEach(function (w) { tf[w] = (1 + Math.log(tf[w])) * Math.log(1 + N / (1 + (df[w] || 0))); norm += tf[w] * tf[w]; });
+    norm = Math.sqrt(norm) || 1;
+    Object.keys(tf).forEach(function (w) { tf[w] /= norm; });
+    return tf;
+  };
+  const me = vec(docWords);
+  const mine = {};
+  docWords.forEach(function (w) { mine[w] = true; });
+
+  const scored = labels.map(function (label) {
+    let score = 0;
+    // לימוד: הדמיון הגבוה ביותר לחומר קיים עם התווית הזו
+    docs.forEach(function (d) {
+      if (d.labels.indexOf(label) < 0) return;
+      const v = vec(d.words);
+      let dot = 0;
+      Object.keys(me).forEach(function (w) { if (v[w]) dot += me[w] * v[w]; });
+      if (dot > score) score = dot;
+    });
+    // מילות מפתח
+    const seeds = uniq_(words_((LABEL_SEEDS[label] || []).join(' ')));
+    const hits = seeds.filter(function (w) { return mine[w]; }).length;
+    score += Math.min(0.45, hits * 0.15);
+    // שם התווית מופיע בטקסט
+    const lw = words_(label);
+    if (lw.length && lw.every(function (w) { return mine[w]; })) score += 0.5;
+    if (label === 'מצגות' && /\.(pptx?|odp|key)$/i.test(fileName)) score += 1;
+    return { label: label, score: score };
+  }).sort(function (a, b) { return b.score - a.score; });
+
+  return scored.filter(function (s, i) { return s.score >= LABEL_THRESHOLD && (i === 0 || s.score >= scored[0].score * 0.45); })
+    .slice(0, 3).map(function (s) { return s.label; });
+}
+
+function uniq_(arr) {
+  const seen = {};
+  return arr.filter(function (x) { if (seen[x]) return false; seen[x] = true; return true; });
+}
+
+function labelList_(store) {
+  const seen = {};
+  return store.labels.getRange(1, 1, Math.max(store.labels.getLastRow(), 1), 1).getValues()
+    .map(function (r) { return String(r[0] || '').trim(); })
+    .filter(function (l) { if (!l || seen[l]) return false; seen[l] = true; return true; });
+}
+
+/** בדיקה מהעורך: מריץ את המנוע על כל החומרים בלי לשמור שמות, ומדפיס מה היה מוצע מול מה שיש */
+function testAutoTag() {
+  const store = getStore_();
+  const values = store.docs.getDataRange().getValues();
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    if (!r[10]) continue;
+    const res = autoTag_(String(r[0]), false);
+    Logger.log('[%s] עכשיו: "%s" (%s)  →  הצעה: "%s" (%s)', r[7], r[2], r[4], res.title, (res.labels || []).join(', '));
+  }
 }

@@ -379,7 +379,7 @@
         el('div', { style: 'min-width:0' },
           el('h3', null, el('a', { href: d.url, target: '_blank', rel: 'noopener' }, d.title)),
           metaBits.length ? el('div', { class: 'meta' }, metaBits.join(' · ')) : null,
-          d.autoPending && state.aiEnabled ? el('div', { class: 'ai-pending' }, '✨ Claude קורא את הקובץ ונותן שם ותוויות…') : null,
+          d.autoPending && state.aiEnabled ? el('div', { class: 'ai-pending' }, '✨ קורא את הקובץ ונותן שם ותוויות…') : null,
         ),
       ),
       d.description ? el('p', { class: 'desc' }, d.description) : null,
@@ -448,7 +448,7 @@
 
   const baseName = (n) => n.replace(/\.[^.]+$/, '');
 
-  // «שם ותוויות אוטומטיים» מוצג רק כשהמפתח של Claude הוגדר בשרת, ורק לקבצים
+  // «שם ותוויות אוטומטיים» – רק לקבצים
   function syncAuto() {
     $('autoOpt').hidden = !(state.aiEnabled && state.src === 'file');
   }
@@ -605,7 +605,7 @@
     }, [5, 25, 60, 150][round] * 1000);
   }
 
-  // שם ותוויות אוטומטיים: השרת שולח ל-Claude את התמונה המקדימה של הקובץ ושומר את מה שהציע
+  // שם ותוויות אוטומטיים: השרת מזהה את הטקסט בקובץ (OCR של Google Drive) ושומר שם ותוויות
   let autoBusy = false;
   let autoTimer;
   async function runAuto(round = 0) {
@@ -624,7 +624,7 @@
           if (err instanceof AuthError) return;
           r = { error: err.message };
         }
-        if (r.pending || r.retry) { waiting = true; continue; } // Drive עוד מכין תמונה / Claude עמוס
+        if (r.pending || r.retry) { waiting = true; continue; } // Google Drive עוד מכין את הקובץ
         d.autoPending = false;
         if (r.saved) {
           d.title = r.title;
@@ -701,7 +701,7 @@
           const data = await api('upload', Object.assign({
             title: x.title.trim() || baseName(x.file.name),
             auto,
-            // את הכותרת Claude מחליף רק אם השאירו את שם הקובץ כמו שהוא
+            // את הכותרת מחליפים רק אם השאירו את שם הקובץ כמו שהוא
             autoTitle: auto && (!x.title.trim() || x.title.trim() === baseName(x.file.name)),
             file: { name: x.file.name, type: x.file.type || 'application/octet-stream', data: await readBase64(x.file) },
             thumb: await imageThumb(x.file),
@@ -723,7 +723,7 @@
       if (!failed) {
         resetForm();
         dlg.close();
-        toast((ok === 1 ? '“' + (pending[0].title.trim() || pending[0].file.name) + '” נוסף למאגר' : ok + ' קבצים נוספו למאגר') + (auto ? '. Claude נותן שם ותוויות…' : ''));
+        toast((ok === 1 ? '“' + (pending[0].title.trim() || pending[0].file.name) + '” נוסף למאגר' : ok + ' קבצים נוספו למאגר') + (auto ? '. נותן שם ותוויות…' : ''));
       } else {
         files = files.filter((x) => x.status !== 'ok');
         files.forEach((x) => { x.status = 'err'; });
@@ -815,29 +815,29 @@
     renderLblChips();
   }
 
-  // בחלון העריכה: Claude מציע שם ותוויות לפי הקובץ; נשמר רק כשלוחצים «שמירה»
+  // בחלון העריכה: המערכת מציעה שם ותוויות לפי הקובץ; נשמר רק כשלוחצים «שמירה»
   async function aiSuggest() {
     const d = lstate.doc;
     const btn = $('aiSuggest');
     if (!d) return;
     lblMsg('');
-    busy(btn, true, 'Claude קורא את הקובץ…');
+    busy(btn, true, 'קורא את הקובץ…');
     try {
       const r = await api('autoTag', { id: d.id, save: false });
       if (lstate.doc !== d) return;
       if (r.pending) return lblMsg('Google Drive עוד מכין תצוגה של הקובץ. אפשר לנסות שוב בעוד דקה.');
-      if (r.retry) return lblMsg('Claude עמוס כרגע. אפשר לנסות שוב בעוד רגע.');
+      if (r.retry) return lblMsg('משהו התעכב. אפשר לנסות שוב בעוד רגע.');
       if (r.title) $('eTitle').value = r.title;
       r.labels.forEach((l) => {
         if (!state.labels.includes(l)) state.labels.push(l);
         lstate.pick.add(l);
       });
       renderLblChips();
-      lblMsg('זו ההצעה של Claude. אפשר לשנות, ואז ללחוץ «שמירה».');
+      lblMsg(r.found === false ? 'לא נמצא טקסט בקובץ, אז אין הצעה. אפשר לכתוב שם ולבחור תוויות בעצמך.' : 'זו ההצעה האוטומטית. אפשר לשנות, ואז ללחוץ «שמירה».');
     } catch (err) {
       if (!(err instanceof AuthError)) lblMsg(err.message);
     } finally {
-      busy(btn, false, '✨ הצעה של Claude לשם ותוויות');
+      busy(btn, false, '✨ הצעה אוטומטית לשם ותוויות');
     }
   }
 
