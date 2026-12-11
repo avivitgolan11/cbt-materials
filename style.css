@@ -329,3 +329,14 @@ html, body { overflow-x: clip; }
 .thumb-type svg { width: 26px; height: 26px; }
 @media (hover: hover) { .thumb img { transition: transform .25s ease; } .thumb:hover img { transform: scale(1.03); } }
 @media (prefers-reduced-motion: reduce) { .thumb img { transition: none; } }
+
+/* ---------- automatic names (Claude) ---------- */
+.auto-opt {
+  display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px;
+  background: var(--accent-soft); cursor: pointer;
+}
+.auto-opt input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.auto-opt span { display: grid; gap: 2px; }
+.auto-opt small { color: var(--ink-2); font-size: .85rem; }
+.ai-pending { margin-top: 4px; font-size: .82rem; color: var(--accent); }
+.ai-btn { justify-self: start; margin-block: 2px 8px; }

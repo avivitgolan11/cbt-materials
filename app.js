@@ -243,6 +243,7 @@
     state.docs = (data.docs || []).map((d) => Object.assign(d, { _hay: hay(d) }));
     state.labels = mergeLabels(data.labels);
     for (const l of [...state.selected]) if (!state.labels.includes(l)) state.selected.delete(l);
+    if ('aiEnabled' in data) { state.aiEnabled = !!data.aiEnabled; syncAuto(); }
     if ('isAdmin' in data) {
       state.isAdmin = !!data.isAdmin;
       state.links = data.links || null;
@@ -291,6 +292,7 @@
       saveCache();
       $('notice').hidden = true;
       fillThumbs();
+      runAuto();
     } catch (err) {
       if (err instanceof AuthError) return;
       console.error(err);
@@ -377,6 +379,7 @@
         el('div', { style: 'min-width:0' },
           el('h3', null, el('a', { href: d.url, target: '_blank', rel: 'noopener' }, d.title)),
           metaBits.length ? el('div', { class: 'meta' }, metaBits.join(' · ')) : null,
+          d.autoPending && state.aiEnabled ? el('div', { class: 'ai-pending' }, '✨ Claude קורא את הקובץ ונותן שם ותוויות…') : null,
         ),
       ),
       d.description ? el('p', { class: 'desc' }, d.description) : null,
@@ -439,10 +442,17 @@
     $('fileList').hidden = src !== 'file' || !files.length;
     $('srcLink').hidden = src !== 'link';
     $('titleField').hidden = src === 'file';
+    syncAuto();
     updateSubmitLabel();
   }
 
   const baseName = (n) => n.replace(/\.[^.]+$/, '');
+
+  // «שם ותוויות אוטומטיים» מוצג רק כשהמפתח של Claude הוגדר בשרת, ורק לקבצים
+  function syncAuto() {
+    $('autoOpt').hidden = !(state.aiEnabled && state.src === 'file');
+  }
+  const autoOn = () => state.aiEnabled && state.src === 'file' && $('fAuto').checked;
 
   function addFiles(list) {
     const tooBig = [];
@@ -595,6 +605,44 @@
     }, [5, 25, 60, 150][round] * 1000);
   }
 
+  // שם ותוויות אוטומטיים: השרת שולח ל-Claude את התמונה המקדימה של הקובץ ושומר את מה שהציע
+  let autoBusy = false;
+  let autoTimer;
+  async function runAuto(round = 0) {
+    clearTimeout(autoTimer);
+    if (autoBusy || !state.aiEnabled) return;
+    const todo = state.docs.filter((d) => d.autoPending);
+    if (!todo.length) return;
+    autoBusy = true;
+    let waiting = false;
+    try {
+      for (const d of todo) {
+        let r;
+        try {
+          r = await api('autoTag', { id: d.id, save: true });
+        } catch (err) {
+          if (err instanceof AuthError) return;
+          r = { error: err.message };
+        }
+        if (r.pending || r.retry) { waiting = true; continue; } // Drive עוד מכין תמונה / Claude עמוס
+        d.autoPending = false;
+        if (r.saved) {
+          d.title = r.title;
+          d.labels = r.labels;
+          d._hay = hay(d);
+          state.labels = mergeLabels([...state.labels, ...r.labels]);
+        } else if (r.error) {
+          toast('“' + d.title + '”: ' + r.error);
+        }
+        render();
+        saveCache();
+      }
+    } finally {
+      autoBusy = false;
+    }
+    if (waiting && round < 6) autoTimer = setTimeout(() => runAuto(round + 1), [5, 10, 20, 40, 60, 120][round] * 1000);
+  }
+
   function readBase64(file) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
@@ -619,8 +667,9 @@
     if (state.src === 'file' && !pending.length) return formMsg('צריך לבחור לפחות קובץ אחד.');
     if (state.src === 'link' && !/^https?:\/\/\S+$/i.test(link)) return formMsg('הקישור צריך להתחיל ב-https://');
     if (state.src === 'link' && !$('fTitle').value.trim()) { formMsg('צריך לתת כותרת.'); $('fTitle').focus(); return; }
-    if (state.src === 'file' && pending.some((x) => !x.title.trim())) return formMsg('לכל קובץ צריכה להיות כותרת.');
-    if (!state.pick.size) return formMsg('צריך לבחור לפחות תווית אחת.');
+    const auto = autoOn();
+    if (state.src === 'file' && !auto && pending.some((x) => !x.title.trim())) return formMsg('לכל קובץ צריכה להיות כותרת.');
+    if (!state.pick.size && !auto) return formMsg('צריך לבחור לפחות תווית אחת (או לסמן «שם ותוויות אוטומטיים»).');
 
     const btn = $('submitBtn');
     const common = { description: $('fDesc').value.trim(), uploader: $('fName').value.trim(), labels: [...state.pick] };
@@ -650,7 +699,10 @@
         renderFiles();
         try {
           const data = await api('upload', Object.assign({
-            title: x.title.trim(),
+            title: x.title.trim() || baseName(x.file.name),
+            auto,
+            // את הכותרת Claude מחליף רק אם השאירו את שם הקובץ כמו שהוא
+            autoTitle: auto && (!x.title.trim() || x.title.trim() === baseName(x.file.name)),
             file: { name: x.file.name, type: x.file.type || 'application/octet-stream', data: await readBase64(x.file) },
             thumb: await imageThumb(x.file),
           }, common));
@@ -666,12 +718,12 @@
         render();
       }
       saveCache();
-      if (ok) waitForThumbs();
+      if (ok) { waitForThumbs(); runAuto(); }
       const failed = files.filter((x) => x.status === 'err').length;
       if (!failed) {
         resetForm();
         dlg.close();
-        toast(ok === 1 ? '“' + pending[0].title.trim() + '” נוסף למאגר' : ok + ' קבצים נוספו למאגר');
+        toast((ok === 1 ? '“' + (pending[0].title.trim() || pending[0].file.name) + '” נוסף למאגר' : ok + ' קבצים נוספו למאגר') + (auto ? '. Claude נותן שם ותוויות…' : ''));
       } else {
         files = files.filter((x) => x.status !== 'ok');
         files.forEach((x) => { x.status = 'err'; });
@@ -726,6 +778,7 @@
     lstate.doc = d;
     lstate.pick = new Set(d.labels);
     $('lblFields').hidden = !full;
+    $('aiSuggest').hidden = !(full && state.aiEnabled && d.kind === 'file');
     $('eTitle').value = d.title;
     $('eDesc').value = d.description || '';
     $('lblTitle').textContent = full ? 'עריכת חומר' : 'תוויות של החומר';
@@ -760,6 +813,32 @@
     else if (!state.labels.includes(v) && !lstate.add.includes(v)) lstate.add.push(v);
     else lstate.del.delete(v);
     renderLblChips();
+  }
+
+  // בחלון העריכה: Claude מציע שם ותוויות לפי הקובץ; נשמר רק כשלוחצים «שמירה»
+  async function aiSuggest() {
+    const d = lstate.doc;
+    const btn = $('aiSuggest');
+    if (!d) return;
+    lblMsg('');
+    busy(btn, true, 'Claude קורא את הקובץ…');
+    try {
+      const r = await api('autoTag', { id: d.id, save: false });
+      if (lstate.doc !== d) return;
+      if (r.pending) return lblMsg('Google Drive עוד מכין תצוגה של הקובץ. אפשר לנסות שוב בעוד דקה.');
+      if (r.retry) return lblMsg('Claude עמוס כרגע. אפשר לנסות שוב בעוד רגע.');
+      if (r.title) $('eTitle').value = r.title;
+      r.labels.forEach((l) => {
+        if (!state.labels.includes(l)) state.labels.push(l);
+        lstate.pick.add(l);
+      });
+      renderLblChips();
+      lblMsg('זו ההצעה של Claude. אפשר לשנות, ואז ללחוץ «שמירה».');
+    } catch (err) {
+      if (!(err instanceof AuthError)) lblMsg(err.message);
+    } finally {
+      busy(btn, false, '✨ הצעה של Claude לשם ותוויות');
+    }
   }
 
   async function saveLabels(e) {
@@ -988,6 +1067,7 @@
   $('lblCancel').addEventListener('click', () => ldlg.close());
   ldlg.addEventListener('click', (e) => { if (e.target === ldlg) ldlg.close(); });
   $('labelsForm').addEventListener('submit', saveLabels);
+  $('aiSuggest').addEventListener('click', aiSuggest);
   $('lblAdd').addEventListener('click', lblAddNew);
   $('lblNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lblAddNew(); } });
 

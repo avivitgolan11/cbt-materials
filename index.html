@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
   <header class="top">
@@ -181,6 +181,13 @@
           </div>
         </div>
         <ul id="fileList" class="file-list" hidden></ul>
+        <label class="auto-opt" id="autoOpt" hidden>
+          <input type="checkbox" id="fAuto" checked>
+          <span>
+            <strong>✨ שם ותוויות אוטומטיים</strong>
+            <small>Claude יקרא כל קובץ אחרי ההעלאה, ייתן לו שם ויבחר תוויות. אפשר להשאיר את הכותרת כמו שהיא ולא לבחור תוויות.</small>
+          </span>
+        </label>
         <label id="srcLink" class="field" hidden>
           <span>קישור (יוטיוב, אתר, Google Drive…)</span>
           <input id="fLink" type="url" inputmode="url" dir="ltr" placeholder="https://">
@@ -232,6 +239,9 @@
             <span>כותרת</span>
             <input id="eTitle" maxlength="150">
           </label>
+          <button type="button" class="btn ghost ai-btn" id="aiSuggest" hidden>
+            <span class="spinner" aria-hidden="true"></span><span class="lbl">✨ הצעה של Claude לשם ותוויות</span>
+          </button>
           <label class="field">
             <span>תיאור</span>
             <textarea id="eDesc" rows="2" maxlength="2000"></textarea>
@@ -254,7 +264,7 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <script src="config.js?v=9"></script>
-  <script src="app.js?v=9"></script>
+  <script src="config.js?v=10"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ const DEFAULT_LABELS = ['עיוותי חשיבה', 'ספרים מומלצים', 
 const DOCS_SHEET = 'מסמכים';
 const LABELS_SHEET = 'תוויות';
 const ACCESS_SHEET = 'גישה';
-const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה', 'תמונה מקדימה', 'ניסיונות תמונה'];
+const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה', 'תמונה מקדימה', 'ניסיונות תמונה', 'ממתין לשם אוטומטי'];
 const MAX_THUMB_CHARS = 45000; // תא בגיליון מוגבל ל-50,000 תווים
 const MAX_THUMB_TRIES = 6; // אחרי כמה ניסיונות בלי תמונה מ-Drive מפסיקים לבקש
 const ACCESS_HEADERS = ['מייל', 'שם (רשות)', 'הערות', 'מנהלת? (כן)'];
@@ -48,7 +48,7 @@ function doPost(e) {
     const admin = isAdmin_(email);
 
     if (req.action === 'list') {
-      const out = Object.assign({ ok: true, me: email, isAdmin: admin }, listAll_(email, admin));
+      const out = Object.assign({ ok: true, me: email, isAdmin: admin, aiEnabled: !!aiKey_() }, listAll_(email, admin));
       if (admin) {
         const store = getStore_();
         out.links = { folder: store.folder.getUrl(), sheet: store.ss.getUrl() };
@@ -61,6 +61,7 @@ function doPost(e) {
     if (req.action === 'deleteDoc') return json_(deleteDoc_(req.id, email, admin));
     if (req.action === 'getThumb') return json_(getThumb_(req.id));
     if (req.action === 'saveThumb') return json_(saveThumb_(req.id, req.thumb));
+    if (req.action === 'autoTag') return json_(autoTag_(req.id, !!req.save));
 
     // פעולות ניהול – רק למנהלות
     if (/^(deleteLabel|admin)/.test(req.action) && !admin) return json_({ ok: false, error: 'הפעולה הזו זמינה רק למנהלות' });
@@ -257,6 +258,7 @@ function listAll_(me, admin) {
       canDelete: !!admin || (!!me && normEmail_(r[11]) === me),
       thumb: String(r[12] || ''),
       noThumb: !r[12] && (!r[10] || (Number(String(r[13] || '').split('|')[0]) || 0) >= MAX_THUMB_TRIES),
+      autoPending: !!r[14],
     });
   }
   docs.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
@@ -283,7 +285,10 @@ function upload_(req, email) {
     .filter(function (l, i, arr) { return arr.indexOf(l) === i; })
     .slice(0, MAX_LABELS);
 
-  if (!labels.length) return { ok: false, error: 'יש לבחור לפחות תווית אחת' };
+  // עם שם ותוויות אוטומטיים (Claude) אפשר להעלות קובץ גם בלי לבחור תווית
+  const auto = !!req.auto && !!(req.file && req.file.data) && !!aiKey_();
+  const autoMode = auto ? (req.autoTitle ? 'TL' : 'L') : '';
+  if (!labels.length && !auto) return { ok: false, error: 'יש לבחור לפחות תווית אחת' };
 
   let kind, fileName = '', size = 0, url, fileId = '';
   // תמונה מקדימה שהאתר יצר (לתמונות), אחרת ננסה את זו של Google Drive
@@ -318,7 +323,7 @@ function upload_(req, email) {
   try {
     store.docs.appendRow([
       doc.id, doc.date, safe_(doc.title), safe_(description), safe_(labels.join(', ')),
-      safe_(uploader), kind, safe_(fileName), size, url, fileId, email, thumb, thumb ? '' : '0|' + Date.now(),
+      safe_(uploader), kind, safe_(fileName), size, url, fileId, email, thumb, thumb ? '' : '0|' + Date.now(), autoMode,
     ]);
     const existing = store.labels.getRange(1, 1, Math.max(store.labels.getLastRow(), 1), 1).getValues()
       .map(function (r) { return String(r[0]).trim(); });
@@ -333,7 +338,7 @@ function upload_(req, email) {
     ok: true,
     doc: {
       id: doc.id, date: doc.date.toISOString(), title: doc.title, description: description,
-      labels: labels, uploader: uploader, kind: kind, fileName: fileName, size: size, url: url, canDelete: true, thumb: thumb,
+      labels: labels, uploader: uploader, kind: kind, fileName: fileName, size: size, url: url, canDelete: true, thumb: thumb, autoPending: !!autoMode,
     },
   };
 }
@@ -389,6 +394,10 @@ function getStore_() {
     STORE_.docs.setColumnWidth(13, 120);
     STORE_.docs.getRange('M:M').setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
     props.setProperty('THUMB_V4', 'yes');
+  }
+  if (props.getProperty('AUTO_V5') !== 'yes') {
+    STORE_.docs.getRange(1, 15).setValue(HEADERS[14]).setFontWeight('bold');
+    props.setProperty('AUTO_V5', 'yes');
   }
   return STORE_;
 }
@@ -709,4 +718,141 @@ function saveThumb_(id, thumb) {
   if (!row) return { ok: false, error: 'החומר לא נמצא' };
   store.docs.getRange(row, 13, 1, 2).setValues([[String(thumb), '']]);
   return { ok: true };
+}
+
+/* ---------- שם ותוויות אוטומטיים (Claude) ---------- */
+// מפעילים כך: Apps Script ← הגדרות הפרויקט ← מאפייני סקריפט ← ANTHROPIC_API_KEY = המפתח מ-console.anthropic.com
+// Claude מקבל את התמונה המקדימה של הקובץ (העמוד הראשון / התמונה עצמה) ואת רשימת התוויות, ומחזיר כותרת ותוויות.
+
+const AI_MODEL = 'claude-opus-5-5';
+
+function aiKey_() {
+  return PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY') || '';
+}
+
+function labelList_(store) {
+  const seen = {};
+  return store.labels.getRange(1, 1, Math.max(store.labels.getLastRow(), 1), 1).getValues()
+    .map(function (r) { return String(r[0] || '').trim(); })
+    .filter(function (l) { if (!l || seen[l]) return false; seen[l] = true; return true; });
+}
+
+/** save=true: שומר בגיליון (אחרי העלאה). save=false: רק מחזיר הצעה (לחלון העריכה). */
+function autoTag_(id, save) {
+  const key = aiKey_();
+  if (!key) return { ok: false, error: 'השם האוטומטי עוד לא הופעל: חסר מפתח של Claude בהגדרות הסקריפט.' };
+  const store = getStore_();
+  let row = findDocRow_(store, id);
+  if (!row) return { ok: false, error: 'החומר לא נמצא' };
+  const r = store.docs.getRange(row, 1, 1, 15).getValues()[0];
+
+  let img = '';
+  if (r[10]) { try { img = driveThumb_(DriveApp.getFileById(String(r[10])), true); } catch (_) {} }
+  if (!img || img.length > 6500000) img = String(r[12] || '');
+  if (!img) return { ok: true, pending: true }; // Google Drive עוד מכין את התמונה המקדימה
+
+  const labels = labelList_(store);
+  const s = askClaude_(key, img, String(r[7] || r[2] || ''), labels);
+  if (!s.ok) return s;
+  if (s.retry) return { ok: true, retry: true }; // Claude עמוס – האתר ינסה שוב
+  if (!save) return { ok: true, title: s.title, labels: s.labels };
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    row = findDocRow_(store, id); // ייתכן שהשורה זזה בזמן שחיכינו ל-Claude
+    if (!row) return { ok: false, error: 'החומר לא נמצא' };
+    const cur = store.docs.getRange(row, 1, 1, 15).getValues()[0];
+    const mode = String(cur[14] || '');
+    const title = mode.indexOf('T') >= 0 && s.title ? s.title : String(cur[2] || '');
+    const merged = cleanLabels_(String(cur[4] || '').split(',').concat(s.labels));
+    store.docs.getRange(row, 3).setValue(safe_(title));
+    store.docs.getRange(row, 5).setValue(safe_(merged.join(', ')));
+    store.docs.getRange(row, 15).setValue('');
+    ensureLabels_(store, merged);
+    return { ok: true, title: title, labels: merged, saved: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function askClaude_(key, dataUrl, fileName, labels) {
+  const m = String(dataUrl).match(/^data:(image\/(?:jpeg|png|gif|webp));base64,(.+)$/);
+  if (!m) return { ok: false, error: 'אין תמונה מקדימה מתאימה לקובץ הזה' };
+
+  const prompt = [
+    'This image is a preview (the first page, or the picture itself) of a file uploaded to a private library of CBT',
+    '(cognitive behavioral therapy) materials used by Israeli educators and therapists, mostly with children.',
+    'Original file name: "' + fileName + '" (often meaningless, like "222" or "WhatsApp Image ...").',
+    '',
+    'Return:',
+    '- title: a short, clear Hebrew title (2-7 words) saying what this material is. If a title is printed on it, use it.',
+    '  For a book cover, use the book\'s name. Do not include the file name, dates or file type.',
+    '- labels: 1-3 labels that fit, copied exactly from this list: ' + JSON.stringify(labels) + '.',
+    '  Only if none of them fits, you may add one new short Hebrew label (1-3 words).',
+  ].join('\n');
+
+  const body = {
+    model: AI_MODEL,
+    max_tokens: 4000,
+    output_config: {
+      effort: 'low',
+      format: {
+        type: 'json_schema',
+        schema: {
+          type: 'object',
+          properties: { title: { type: 'string' }, labels: { type: 'array', items: { type: 'string' } } },
+          required: ['title', 'labels'],
+          additionalProperties: false,
+        },
+      },
+    },
+    fallbacks: 'default',
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } },
+        { type: 'text', text: prompt },
+      ],
+    }],
+  };
+
+  let res;
+  try {
+    res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        'x-api-key': key,
+        'anthropic-version': '2026-10-21',
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
+      },
+      payload: JSON.stringify(body),
+      muteHttpExceptions: true,
+    });
+  } catch (err) {
+    return { ok: false, error: 'לא הצלחנו להגיע ל-Claude: ' + err.message };
+  }
+
+  const code = res.getResponseCode();
+  let j = {};
+  try { j = JSON.parse(res.getContentText()); } catch (_) {}
+  if (code === 401) return { ok: false, error: 'המפתח של Claude לא תקין. כדאי לבדוק את ANTHROPIC_API_KEY בהגדרות הסקריפט.' };
+  if (code === 402 || (j.error && /credit|billing/i.test(j.error.message || ''))) return { ok: false, error: 'נגמרה היתרה בחשבון של Claude (console.anthropic.com).' };
+  if (code === 429 || code >= 500) return { ok: true, retry: true };
+  if (code !== 200) return { ok: false, error: 'Claude החזיר שגיאה (' + code + '): ' + ((j.error && j.error.message) || '') };
+  if (j.stop_reason === 'refusal') return { ok: false, error: 'Claude לא הצליח לתת שם לקובץ הזה.' };
+
+  const textBlock = (j.content || []).filter(function (b) { return b.type === 'text'; }).pop();
+  let out;
+  try { out = JSON.parse(textBlock.text); } catch (_) { return { ok: false, error: 'התשובה של Claude לא הייתה בפורמט הנכון.' }; }
+
+  const title = clean_(out.title, 80);
+  let fresh = 0;
+  const picked = cleanLabels_(out.labels).filter(function (l) {
+    if (labels.indexOf(l) >= 0) return true;
+    if (fresh < 1 && l.length <= 30) { fresh++; return true; }
+    return false;
+  }).slice(0, 3);
+  return { ok: true, title: title, labels: picked };
 }
