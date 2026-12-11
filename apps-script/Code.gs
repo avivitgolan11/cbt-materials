@@ -837,8 +837,7 @@ function htmlParagraphs_(html) {
       c.replace(/class="|"/g, '').split(/\s+/).forEach(function (k) { if (sizes[k] > size) size = sizes[k]; });
     });
     if (/^<h1/i.test(p)) size = Math.max(size, 20);
-    const text = p.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
-      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+    const text = decodeEntities_(p.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
     if (text) out.push({ text: text, size: size });
   });
   return out;
@@ -866,7 +865,7 @@ function words_(text) {
   return String(text || '').toLowerCase()
     .replace(/[֑-ׇ]/g, '').replace(/["'׳״]/g, '')
     .split(/[^א-תa-z0-9]+/)
-    .filter(function (w) { return w.length >= 2; })
+    .filter(function (w) { return w.length >= 2 && !/^\d+$/.test(w); })
     .map(function (w) { return w.length >= 4 && /^[והבלמשכ]/.test(w) ? w.slice(1) : w; });
 }
 
@@ -946,10 +945,21 @@ function labelList_(store) {
 function testAutoTag() {
   const store = getStore_();
   const values = store.docs.getDataRange().getValues();
+  const lines = [];
   for (let i = 1; i < values.length; i++) {
     const r = values[i];
     if (!r[10]) continue;
     const res = autoTag_(String(r[0]), false);
-    Logger.log('[%s] עכשיו: "%s" (%s)  →  הצעה: "%s" (%s)', r[7], r[2], r[4], res.title, (res.labels || []).join(', '));
+    lines.push('RESULT [' + r[7] + '] עכשיו: "' + r[2] + '" (' + r[4] + ') → הצעה: "' + res.title + '" (' + (res.labels || []).join(', ') + ')');
   }
+  Logger.log(lines.join('\n'));
+}
+
+/** Google מחזיר את העברית ב-HTML כקודים (&#1497;) – מחזירים לאותיות */
+function decodeEntities_(s) {
+  const named = { nbsp: ' ', quot: '"', apos: "'", amp: '&', lt: '<', gt: '>', ndash: '–', mdash: '—', hellip: '…', rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"' };
+  return String(s)
+    .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(Number(n)); })
+    .replace(/&#x([0-9a-f]+);/gi, function (_, n) { return String.fromCharCode(parseInt(n, 16)); })
+    .replace(/&([a-z]+);/gi, function (m, n) { return named[n.toLowerCase()] != null ? named[n.toLowerCase()] : ' '; });
 }
