@@ -290,6 +290,7 @@
       applyData(data);
       saveCache();
       $('notice').hidden = true;
+      fillThumbs();
     } catch (err) {
       if (err instanceof AuthError) return;
       console.error(err);
@@ -519,11 +520,10 @@
     renderPick();
   }
 
-  // לתמונות: מקטינים בדפדפן לתמונה מקדימה קטנה (JPEG); לשאר הקבצים Google Drive יוצר אותה
-  function imageThumb(file) {
-    if (!/^image\/(jpeg|png|webp|gif|bmp)$/i.test(file.type || '')) return Promise.resolve('');
+
+  // מקטינים תמונה (קובץ שנבחר או תמונה מקדימה מ-Drive) לגרסה קטנה (JPEG) שנכנסת לתא בגיליון
+  function shrinkImage(src) {
     return new Promise((resolve) => {
-      const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
         let out = '';
@@ -542,12 +542,57 @@
             out = '';
           }
         } catch (_) { out = ''; }
-        URL.revokeObjectURL(url);
         resolve(out);
       };
-      img.onerror = () => { URL.revokeObjectURL(url); resolve(''); };
-      img.src = url;
+      img.onerror = () => resolve('');
+      img.src = src;
     });
+  }
+
+  async function imageThumb(file) {
+    if (!/^image\/(jpeg|png|webp|gif|bmp)$/i.test(file.type || '')) return '';
+    const url = URL.createObjectURL(file);
+    try { return await shrinkImage(url); } finally { URL.revokeObjectURL(url); }
+  }
+
+  // לקבצים בלי תמונה מקדימה: מבקשים מהשרת את זו של Google Drive, מקטינים, ושומרים בחזרה
+  const thumbTried = new Set();
+  let thumbBusy = false;
+  async function fillThumbs() {
+    if (thumbBusy) return;
+    thumbBusy = true;
+    try {
+      const todo = state.docs.filter((d) => d.kind === 'file' && !d.thumb && !d.noThumb && !thumbTried.has(d.id)).slice(0, 8);
+      for (const d of todo) {
+        thumbTried.add(d.id);
+        const r = await api('getThumb', { id: d.id });
+        if (r.giveUp) d.noThumb = true;
+        if (!r.data) continue;
+        const small = await shrinkImage(r.data);
+        if (!small) continue;
+        await api('saveThumb', { id: d.id, thumb: small });
+        d.thumb = small;
+        render();
+        saveCache();
+      }
+    } catch (err) {
+      if (!(err instanceof AuthError)) console.warn('thumbs', err);
+    } finally {
+      thumbBusy = false;
+    }
+  }
+
+  // Google Drive מכין את התמונה המקדימה של PDF ומצגות כמה שניות אחרי ההעלאה: מנסים שוב עוד מעט
+  let thumbTimer;
+  function waitForThumbs(round = 0) {
+    clearTimeout(thumbTimer);
+    const fresh = () => state.docs.filter((d) => d.kind === 'file' && !d.thumb && !d.noThumb && Date.now() - new Date(d.date) < 15 * 60000);
+    if (round > 3 || !fresh().length) return;
+    thumbTimer = setTimeout(async () => {
+      fresh().forEach((d) => thumbTried.delete(d.id));
+      await fillThumbs();
+      waitForThumbs(round + 1);
+    }, [5, 25, 60, 150][round] * 1000);
   }
 
   function readBase64(file) {
@@ -557,22 +602,6 @@
       r.onerror = () => reject(new Error('לא הצלחנו לקרוא את הקובץ'));
       r.readAsDataURL(file);
     });
-  }
-
-  // Google Drive מכין תמונה מקדימה ל-PDF ולמצגות כמה שניות אחרי ההעלאה: מרעננים בשקט עוד מעט
-  let thumbTimer;
-  function waitForThumbs(round = 0) {
-    clearTimeout(thumbTimer);
-    if (round > 2 || !state.docs.some((d) => d.kind === 'file' && !d.thumb && Date.now() - new Date(d.date) < 15 * 60000)) return;
-    thumbTimer = setTimeout(async () => {
-      try {
-        const data = await api('list');
-        if (document.querySelector('dialog[open]')) return; // לא מרעננים באמצע עריכה
-        applyData(data);
-        saveCache();
-        waitForThumbs(round + 1);
-      } catch (_) { /* ננסה בטעינה הבאה */ }
-    }, [35, 70, 160][round] * 1000);
   }
 
   function addedDoc(d) {

@@ -14,7 +14,7 @@ const LABELS_SHEET = 'תוויות';
 const ACCESS_SHEET = 'גישה';
 const HEADERS = ['מזהה', 'תאריך העלאה', 'כותרת', 'תיאור', 'תוויות', 'הועלה ע"י', 'סוג', 'שם קובץ', 'גודל (בתים)', 'קישור', 'מזהה קובץ ב-Drive', 'מייל המעלה', 'תמונה מקדימה', 'ניסיונות תמונה'];
 const MAX_THUMB_CHARS = 45000; // תא בגיליון מוגבל ל-50,000 תווים
-const THUMBS_PER_REQUEST = 3;
+const MAX_THUMB_TRIES = 6; // אחרי כמה ניסיונות בלי תמונה מ-Drive מפסיקים לבקש
 const ACCESS_HEADERS = ['מייל', 'שם (רשות)', 'הערות', 'מנהלת? (כן)'];
 const MAX_BYTES = 30 * 1024 * 1024; // 30MB לקובץ
 const MAX_LABELS = 12;
@@ -59,6 +59,8 @@ function doPost(e) {
     if (req.action === 'updateLabels') return json_(updateLabels_(req.id, req.labels));
     if (req.action === 'addLabel') return json_(addLabel_(req.label));
     if (req.action === 'deleteDoc') return json_(deleteDoc_(req.id, email, admin));
+    if (req.action === 'getThumb') return json_(getThumb_(req.id));
+    if (req.action === 'saveThumb') return json_(saveThumb_(req.id, req.thumb));
 
     // פעולות ניהול – רק למנהלות
     if (/^(deleteLabel|admin)/.test(req.action) && !admin) return json_({ ok: false, error: 'הפעולה הזו זמינה רק למנהלות' });
@@ -237,7 +239,6 @@ function syncAccess_(allowed) {
 function listAll_(me, admin) {
   const store = getStore_();
   const values = store.docs.getDataRange().getValues();
-  fillThumbs_(store, values);
   const docs = [];
   for (let i = 1; i < values.length; i++) {
     const r = values[i];
@@ -255,6 +256,7 @@ function listAll_(me, admin) {
       url: String(r[9] || ''),
       canDelete: !!admin || (!!me && normEmail_(r[11]) === me),
       thumb: String(r[12] || ''),
+      noThumb: !r[12] && (!r[10] || (Number(String(r[13] || '').split('|')[0]) || 0) >= MAX_THUMB_TRIES),
     });
   }
   docs.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
@@ -661,45 +663,50 @@ function deleteDoc_(id, email, admin) {
 }
 
 /* ---------- תמונות מקדימות ---------- */
+// Google Drive יוצר תמונה מקדימה לכל קובץ (PDF, מצגות, וורד, תמונות). היא לרוב גדולה מדי לתא בגיליון,
+// לכן האתר מבקש אותה (getThumb), מקטין אותה בדפדפן, ושולח בחזרה גרסה קטנה לשמירה (saveThumb).
 
 function validThumb_(v) {
   v = String(v || '');
   return v.length <= MAX_THUMB_CHARS && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(v);
 }
 
-/** התמונה המקדימה ש-Google Drive יוצר לקובץ (PDF, מצגות, וורד, תמונות, וידאו), כ-data URL. ריק אם עוד אין. */
-function driveThumb_(file) {
+/** התמונה המקדימה של Drive כ-data URL. בלי הגבלת גודל אם big, אחרת רק אם נכנסת לתא. */
+function driveThumb_(file, big) {
   try {
     const blob = file.getThumbnail();
     if (!blob) return '';
-    const url = 'data:' + (blob.getContentType() || 'image/png') + ';base64,' + Utilities.base64Encode(blob.getBytes());
-    return validThumb_(url) ? url : '';
+    const bytes = blob.getBytes();
+    if (!bytes.length || bytes.length > 4 * 1024 * 1024) return '';
+    const url = 'data:' + (blob.getContentType() || 'image/png') + ';base64,' + Utilities.base64Encode(bytes);
+    return big || validThumb_(url) ? url : '';
   } catch (_) {
     return '';
   }
 }
 
-/**
- * Drive יוצר תמונה מקדימה כמה שניות-דקות אחרי ההעלאה, לכן משלימים בהדרגה:
- * בכל טעינה של הרשימה מנסים עד כמה קבצים שחסרה להם תמונה, עם הפסקה גדלה בין ניסיונות, עד 8 ניסיונות.
- */
-function fillThumbs_(store, values) {
-  if (values.length < 2 || values[0].length < 14) return;
-  const now = Date.now();
-  let tries = 0;
-  for (let i = values.length - 1; i >= 1 && tries < THUMBS_PER_REQUEST; i--) {
-    const r = values[i];
-    const fileId = String(r[10] || '');
-    if (!fileId || r[12]) continue;
-    const parts = String(r[13] || '0|0').split('|');
-    const count = Number(parts[0]) || 0;
-    const last = Number(parts[1]) || 0;
-    if (count >= 8 || now - last < Math.min(60, 1 + count * count) * 60000 / 2) continue;
-    tries++;
-    let thumb = '';
-    try { thumb = driveThumb_(DriveApp.getFileById(fileId)); } catch (_) {}
-    r[12] = thumb;
-    r[13] = thumb ? '' : (count + 1) + '|' + now;
-    store.docs.getRange(i + 1, 13, 1, 2).setValues([[thumb, r[13]]]);
+function getThumb_(id) {
+  const store = getStore_();
+  const row = findDocRow_(store, id);
+  if (!row) return { ok: false, error: 'החומר לא נמצא' };
+  const r = store.docs.getRange(row, 11, 1, 4).getValues()[0]; // K..N
+  if (r[2]) return { ok: true, data: '', has: true };
+  if (!r[0]) return { ok: true, data: '' };
+  let data = '';
+  try { data = driveThumb_(DriveApp.getFileById(String(r[0])), true); } catch (_) {}
+  if (!data) {
+    const count = (Number(String(r[3] || '').split('|')[0]) || 0) + 1;
+    store.docs.getRange(row, 14).setValue(count + '|' + Date.now());
+    return { ok: true, data: '', giveUp: count >= MAX_THUMB_TRIES };
   }
+  return { ok: true, data: data };
+}
+
+function saveThumb_(id, thumb) {
+  if (!validThumb_(thumb)) return { ok: false, error: 'התמונה לא תקינה' };
+  const store = getStore_();
+  const row = findDocRow_(store, id);
+  if (!row) return { ok: false, error: 'החומר לא נמצא' };
+  store.docs.getRange(row, 13, 1, 2).setValues([[String(thumb), '']]);
+  return { ok: true };
 }
